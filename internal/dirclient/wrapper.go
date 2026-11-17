@@ -394,24 +394,19 @@ type RecordInfo struct {
 	CreatedAt     string            `json:"createdAt,omitempty"`
 }
 
-// PullInfo fetches a single record by CID and returns its metadata, matching
-// the "dirctl info" output.
-func (c *Client) PullInfo(ctx context.Context, cid string) (*RecordInfo, error) {
-	record, err := c.c.Pull(ctx, &corev1.RecordRef{Cid: cid})
-	if err != nil {
-		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
-	}
-
+// recordInfoFrom decodes a pulled record's metadata, matching the
+// "dirctl info" output. A record that does not decode yields only its CID.
+func recordInfoFrom(cid string, record *corev1.Record) *RecordInfo {
 	info := &RecordInfo{CID: cid}
 
 	data := record.GetData()
 	if data == nil {
-		return info, nil
+		return info
 	}
 
 	decoded, err := decoder.DecodeRecord(data)
 	if err != nil || decoded == nil {
-		return info, nil
+		return info
 	}
 
 	type recordFields interface {
@@ -432,7 +427,7 @@ func (c *Client) PullInfo(ctx context.Context, cid string) (*RecordInfo, error) 
 		r = decoded.GetV1Alpha1()
 	}
 	if r == nil {
-		return info, nil
+		return info
 	}
 
 	info.SchemaVersion = r.GetSchemaVersion()
@@ -451,7 +446,7 @@ func (c *Client) PullInfo(ctx context.Context, cid string) (*RecordInfo, error) 
 		info.Annotations[k] = v
 	}
 
-	return info, nil
+	return info
 }
 
 // Delete removes a record from the directory by CID.

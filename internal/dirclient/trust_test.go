@@ -1,0 +1,349 @@
+// Copyright AGNTCY Contributors (https://github.com/agntcy)
+// SPDX-License-Identifier: Apache-2.0
+
+package dirclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	corev1 "github.com/agntcy/dir/api/core/v1"
+	identityv1 "github.com/agntcy/dir/api/identity/v1"
+	securityv1 "github.com/agntcy/dir/api/security/v1"
+	signv1 "github.com/agntcy/dir/api/sign/v1"
+	storev1 "github.com/agntcy/dir/api/store/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/structpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+)
+
+// testCID is the record the TrustSource tests ask about.
+const testCID = "bafytrust"
+
+func TestSignatureStatusFromRPC(t *testing.T) {
+	t.Parallel()
+
+	msg := "one signature failed"
+	got := signatureStatusFromRPC(&signv1.VerifyResponse{
+		Success: true,
+		Signers: []*signv1.SignerInfo{
+			{Type: &signv1.SignerInfo_Oidc{Oidc: &signv1.SignerInfoOIDC{Issuer: "https://github.com/login/oauth", Subject: "alice@example.com"}}},
+			{Type: &signv1.SignerInfo_Key{Key: &signv1.SignerInfoKey{Algorithm: "ecdsa-p256", PublicKey: "MFkw..."}}},
+		},
+		ErrorMessage: &msg,
+	})
+	if !got.Success || got.Error != msg || len(got.Signers) != 2 {
+		t.Fatalf("status = %+v", got)
+	}
+	if s := got.Signers[0]; s.Kind != SignerOIDC || s.Issuer != "https://github.com/login/oauth" || s.Subject != "alice@example.com" {
+		t.Errorf("oidc signer = %+v", s)
+	}
+	if s := got.Signers[1]; s.Kind != SignerKey || s.Algorithm != "ecdsa-p256" || s.PublicKey != "MFkw..." {
+		t.Errorf("key signer = %+v", s)
+	}
+
+	if got := signatureStatusFromRPC(&signv1.VerifyResponse{}); got.Error != "" {
+		t.Errorf("unset error message = %q, want empty", got.Error)
+	}
+	if got := signatureStatusFromRPC(nil); got == nil || got.Success || len(got.Signers) != 0 {
+		t.Errorf("nil response = %+v, want empty status", got)
+	}
+}
+
+func TestScanReportFromRPC(t *testing.T) {
+	t.Parallel()
+
+	got := scanReportFromRPC(&securityv1.ScanReport{
+		ScannerType:    securityv1.ScannerType_SCANNER_TYPE_MCP,
+		ScannerVersion: "0.4.2",
+		ScannedAt:      "2026-11-01T10:00:00Z",
+		IsSafe:         false,
+		MaxSeverity:    securityv1.Severity_SEVERITY_HIGH,
+		Findings: []*securityv1.Finding{
+			{RuleId: "R1", Severity: securityv1.Severity_SEVERITY_HIGH, Message: "shell exec", Location: "tool.py:3"},
+			{RuleId: "R2", Severity: securityv1.Severity_SEVERITY_LOW, Message: "verbose"},
+		},
+	})
+	if got.Scanner != "mcp" || got.Version != "0.4.2" || got.Safe || got.MaxSeverity != "high" || got.ScannedAt != "2026-11-01T10:00:00Z" {
+		t.Errorf("report = %+v", got)
+	}
+	want := []Finding{{RuleID: "R1", Severity: "high", Message: "shell exec", Location: "tool.py:3"}, {RuleID: "R2", Severity: "low", Message: "verbose"}}
+	if fmt.Sprint(got.Findings) != fmt.Sprint(want) {
+		t.Errorf("findings = %+v, want %+v", got.Findings, want)
+	}
+
+	if got := scanReportFromRPC(&securityv1.ScanReport{}); got.MaxSeverity != "" || got.Scanner != "unknown" {
+		t.Errorf("unspecified = %+v, want empty severity and unknown scanner", got)
+	}
+}
+
+func TestIdentityStatusFromRPC(t *testing.T) {
+	t.Parallel()
+
+	when := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	errMsg := "dns txt missing"
+	got := identityStatusFromRPC(&identityv1.GetIdentityStatusResponse{
+		Identity: &identityv1.ClaimVerification{Subject: "spiffe://x", Status: identityv1.ClaimVerificationStatus_CLAIM_VERIFICATION_STATUS_FAILED, Error: &errMsg},
+	})
+	if got.Owner != nil {
+		t.Errorf("unset owner = %+v, want nil", got.Owner)
+	}
+	if c := got.Identity; c == nil || c.State != ClaimFailed || c.Error != errMsg || c.Subject != "spiffe://x" {
+		t.Errorf("identity = %+v", c)
+	}
+
+	got = identityStatusFromRPC(&identityv1.GetIdentityStatusResponse{
+		Owner:    &identityv1.ClaimVerification{Subject: "https://example.com", Status: identityv1.ClaimVerificationStatus_CLAIM_VERIFICATION_STATUS_VERIFIED, VerifiedAt: timestamppb.New(when)},
+		Identity: &identityv1.ClaimVerification{},
+	})
+	if c := got.Owner; c == nil || c.State != ClaimVerified || !c.VerifiedAt.Equal(when) {
+		t.Errorf("owner = %+v", c)
+	}
+	if c := got.Identity; c == nil || c.State != ClaimUnknown || !c.VerifiedAt.IsZero() {
+		t.Errorf("unspecified identity = %+v", c)
+	}
+}
+
+func TestScanRollup(t *testing.T) {
+	t.Parallel()
+
+	if got := ScanRollup(nil); got != ScanNone {
+		t.Errorf("no reports = %v, want ScanNone", got)
+	}
+	if got := ScanRollup([]ScanReport{{Safe: true}}); got != ScanSafe {
+		t.Errorf("one safe = %v, want ScanSafe", got)
+	}
+	if got := ScanRollup([]ScanReport{{Safe: true}, {Safe: false}}); got != ScanUnsafe {
+		t.Errorf("safe+unsafe = %v, want ScanUnsafe", got)
+	}
+}
+
+func TestIsUnsupported(t *testing.T) {
+	t.Parallel()
+
+	unimpl := status.Error(codes.Unimplemented, "x")
+	if !IsUnsupported(unimpl) {
+		t.Error("Unimplemented not unsupported")
+	}
+	if !IsUnsupported(fmt.Errorf("verify: %w", unimpl)) {
+		t.Error("wrapped Unimplemented not unsupported")
+	}
+	if IsUnsupported(status.Error(codes.Unavailable, "x")) {
+		t.Error("Unavailable reported unsupported")
+	}
+	if IsUnsupported(nil) {
+		t.Error("nil reported unsupported")
+	}
+}
+
+// fakeSign, fakeStore and fakeIdentity are in-process dir services for the
+// TrustSource tests. A nil handler leaves the RPC unimplemented.
+type fakeSign struct {
+	signv1.UnimplementedSignServiceServer
+	verify func(*signv1.VerifyRequest) (*signv1.VerifyResponse, error)
+}
+
+func (f *fakeSign) Verify(_ context.Context, req *signv1.VerifyRequest) (*signv1.VerifyResponse, error) {
+	if f.verify == nil {
+		return nil, status.Error(codes.Unimplemented, "verify")
+	}
+	return f.verify(req)
+}
+
+type fakeStore struct {
+	storev1.UnimplementedStoreServiceServer
+	referrers func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer
+	record    *corev1.Record
+}
+
+func (f *fakeStore) PullReferrer(s storev1.StoreService_PullReferrerServer) error {
+	req, err := s.Recv()
+	if err != nil {
+		return err
+	}
+	for _, r := range f.referrers(req) {
+		if err := s.Send(&storev1.PullReferrerResponse{Referrer: r}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (f *fakeStore) Pull(s storev1.StoreService_PullServer) error {
+	for {
+		if _, err := s.Recv(); errors.Is(err, io.EOF) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if err := s.Send(f.record); err != nil {
+			return err
+		}
+	}
+}
+
+type fakeIdentity struct {
+	identityv1.UnimplementedIdentityServiceServer
+	status func(*identityv1.GetIdentityStatusRequest) (*identityv1.GetIdentityStatusResponse, error)
+}
+
+func (f *fakeIdentity) GetIdentityStatus(_ context.Context, req *identityv1.GetIdentityStatusRequest) (*identityv1.GetIdentityStatusResponse, error) {
+	if f.status == nil {
+		return nil, status.Error(codes.Unimplemented, "identity")
+	}
+	return f.status(req)
+}
+
+// newFakeTrustSource serves the fakes over bufconn and returns a TrustSource
+// talking to them.
+func newFakeTrustSource(t *testing.T, sign *fakeSign, store *fakeStore, identity *fakeIdentity) *TrustSource {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	signv1.RegisterSignServiceServer(srv, sign)
+	storev1.RegisterStoreServiceServer(srv, store)
+	identityv1.RegisterIdentityServiceServer(srv, identity)
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return newTrustSource(conn)
+}
+
+func TestTrustSource_Signatures(t *testing.T) {
+	t.Parallel()
+
+	src := newFakeTrustSource(t, &fakeSign{verify: func(req *signv1.VerifyRequest) (*signv1.VerifyResponse, error) {
+		if !req.GetFromServer() || req.GetRecordRef().GetCid() != testCID {
+			return nil, status.Errorf(codes.InvalidArgument, "got from_server=%v cid=%q", req.GetFromServer(), req.GetRecordRef().GetCid())
+		}
+		return &signv1.VerifyResponse{Success: true, Signers: []*signv1.SignerInfo{
+			{Type: &signv1.SignerInfo_Oidc{Oidc: &signv1.SignerInfoOIDC{Issuer: "iss", Subject: "sub"}}},
+		}}, nil
+	}}, &fakeStore{}, &fakeIdentity{})
+
+	got, err := src.Signatures(context.Background(), testCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Success || len(got.Signers) != 1 || got.Signers[0].Subject != "sub" {
+		t.Errorf("status = %+v", got)
+	}
+}
+
+func TestTrustSource_ScanReports(t *testing.T) {
+	t.Parallel()
+
+	ref := func(r *securityv1.ScanReport) *corev1.RecordReferrer {
+		out, err := r.MarshalReferrer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	reports := []*corev1.RecordReferrer{
+		ref(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true}),
+		ref(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_SKILL, IsSafe: false}),
+	}
+	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{referrers: func(req *storev1.PullReferrerRequest) []*corev1.RecordReferrer {
+		if req.GetReferrerType() != corev1.ScanReportReferrerType || req.GetRecordRef().GetCid() != testCID {
+			return nil
+		}
+		return reports
+	}}, &fakeIdentity{})
+
+	got, err := src.ScanReports(context.Background(), testCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Scanner != "mcp" || !got[0].Safe || got[1].Scanner != "skill" || got[1].Safe {
+		t.Errorf("reports = %+v", got)
+	}
+}
+
+func TestTrustSource_IdentityStatus(t *testing.T) {
+	t.Parallel()
+
+	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{}, &fakeIdentity{status: func(req *identityv1.GetIdentityStatusRequest) (*identityv1.GetIdentityStatusResponse, error) {
+		if req.GetCid() != testCID {
+			return nil, status.Error(codes.InvalidArgument, "cid")
+		}
+		return &identityv1.GetIdentityStatusResponse{Owner: &identityv1.ClaimVerification{Status: identityv1.ClaimVerificationStatus_CLAIM_VERIFICATION_STATUS_VERIFIED}}, nil
+	}})
+
+	got, err := src.IdentityStatus(context.Background(), testCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Owner == nil || got.Owner.State != ClaimVerified || got.Identity != nil {
+		t.Errorf("status = %+v", got)
+	}
+}
+
+func TestTrustSource_Info(t *testing.T) {
+	t.Parallel()
+
+	data, err := structpb.NewStruct(map[string]any{
+		"schema_version": "1.0.0",
+		"name":           "agent",
+		"version":        "v1",
+		"annotations":    map[string]any{"team": "x"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{record: &corev1.Record{Data: data}}, &fakeIdentity{})
+
+	got, err := src.Info(context.Background(), testCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CID != testCID || got.Annotations["team"] != "x" || got.SchemaVersion != "1.0.0" {
+		t.Errorf("info = %+v", got)
+	}
+}
+
+func TestTrustSource_NotFoundIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	notFound := status.Error(codes.NotFound, "nothing here")
+	src := newFakeTrustSource(t,
+		&fakeSign{verify: func(*signv1.VerifyRequest) (*signv1.VerifyResponse, error) { return nil, notFound }},
+		&fakeStore{},
+		&fakeIdentity{status: func(*identityv1.GetIdentityStatusRequest) (*identityv1.GetIdentityStatusResponse, error) {
+			return nil, notFound
+		}})
+
+	sigs, err := src.Signatures(context.Background(), testCID)
+	if err != nil || sigs == nil || sigs.Success || len(sigs.Signers) != 0 {
+		t.Errorf("Signatures = %+v, %v; want empty status, nil error", sigs, err)
+	}
+	ident, err := src.IdentityStatus(context.Background(), testCID)
+	if err != nil || ident == nil || ident.Owner != nil || ident.Identity != nil {
+		t.Errorf("IdentityStatus = %+v, %v; want empty status, nil error", ident, err)
+	}
+}
+
+func TestTrustSource_Unimplemented(t *testing.T) {
+	t.Parallel()
+
+	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{}, &fakeIdentity{})
+	if _, err := src.IdentityStatus(context.Background(), testCID); !IsUnsupported(err) {
+		t.Errorf("err = %v, want unsupported", err)
+	}
+}

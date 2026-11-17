@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 
-	corev1 "github.com/agntcy/dir/api/core/v1"
 	storev1 "github.com/agntcy/dir/api/store/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -85,19 +84,9 @@ func ConnectPeer(current Config, dirAddr string) (*PeerClient, error) {
 // PullJSON fetches a single record by CID from the peer and returns it as
 // formatted JSON.
 func (p *PeerClient) PullJSON(ctx context.Context, cid string) (string, error) {
-	stream, err := storev1.NewStoreServiceClient(p.conn).Pull(ctx)
+	record, err := pullRecord(ctx, storev1.NewStoreServiceClient(p.conn), cid)
 	if err != nil {
-		return "", fmt.Errorf("opening pull stream: %w", err)
-	}
-	if err := stream.Send(&corev1.RecordRef{Cid: cid}); err != nil {
-		return "", fmt.Errorf("pulling record %s: %w", cid, err)
-	}
-	if err := stream.CloseSend(); err != nil {
-		return "", fmt.Errorf("pulling record %s: %w", cid, err)
-	}
-	record, err := stream.Recv()
-	if err != nil {
-		return "", fmt.Errorf("pulling record %s: %w", cid, err)
+		return "", err
 	}
 	return recordJSON(record)
 }

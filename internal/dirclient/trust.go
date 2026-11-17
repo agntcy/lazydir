@@ -1,0 +1,281 @@
+// Copyright AGNTCY Contributors (https://github.com/agntcy)
+// SPDX-License-Identifier: Apache-2.0
+
+package dirclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	corev1 "github.com/agntcy/dir/api/core/v1"
+	identityv1 "github.com/agntcy/dir/api/identity/v1"
+	securityv1 "github.com/agntcy/dir/api/security/v1"
+	signv1 "github.com/agntcy/dir/api/sign/v1"
+	storev1 "github.com/agntcy/dir/api/store/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// SignerKind tells how a signer is identified.
+type SignerKind int
+
+const (
+	SignerOIDC SignerKind = iota // keyless signature: OIDC issuer and subject
+	SignerKey                    // signature made with a key pair
+)
+
+// Signer is one signer whose signature on a record verified.
+type Signer struct {
+	Kind                 SignerKind
+	Issuer, Subject      string // SignerOIDC
+	Algorithm, PublicKey string // SignerKey
+}
+
+// SignatureStatus is the server's cached signature verification of a record.
+type SignatureStatus struct {
+	Success bool
+	Signers []Signer
+	Error   string // why verification failed, "" if the server gave no reason
+}
+
+// Finding is one issue a scanner reported.
+type Finding struct{ RuleID, Severity, Message, Location string }
+
+// ScanReport is one scanner's verdict on a record.
+type ScanReport struct {
+	Scanner, Version string // Scanner: "mcp", "skill" or "unknown"
+	Safe             bool
+	MaxSeverity      string // "none", "info", "low", "medium", "high", "critical", "" if unspecified
+	ScannedAt        string
+	Findings         []Finding
+}
+
+// ClaimState is the outcome of a claim's last verification.
+type ClaimState int
+
+const (
+	ClaimUnknown ClaimState = iota
+	ClaimVerified
+	ClaimFailed
+)
+
+// ClaimCheck is the last verification of one identity or ownership claim.
+type ClaimCheck struct {
+	Subject    string
+	State      ClaimState
+	Error      string
+	VerifiedAt time.Time // zero if unset
+}
+
+// IdentityStatus holds a record's identity and ownership claim checks. A nil
+// claim has not been verified yet.
+type IdentityStatus struct{ Identity, Owner *ClaimCheck }
+
+// TrustSource fetches a record's trust details over one directory
+// connection: this node's or a peer's.
+type TrustSource struct {
+	sign     signv1.SignServiceClient
+	store    storev1.StoreServiceClient
+	identity identityv1.IdentityServiceClient
+}
+
+// TrustSource returns a TrustSource on this node's connection.
+func (c *Client) TrustSource() *TrustSource {
+	// The SDK client's Verify / PullReferrer / GetIdentityStatus methods
+	// shadow the generated ones, so pass the embedded service clients.
+	return &TrustSource{
+		sign:     c.c.SignServiceClient,
+		store:    c.c.StoreServiceClient,
+		identity: c.c.IdentityServiceClient,
+	}
+}
+
+// TrustSource returns a TrustSource on the peer connection.
+func (p *PeerClient) TrustSource() *TrustSource {
+	return newTrustSource(p.conn)
+}
+
+func newTrustSource(conn grpc.ClientConnInterface) *TrustSource {
+	return &TrustSource{
+		sign:     signv1.NewSignServiceClient(conn),
+		store:    storev1.NewStoreServiceClient(conn),
+		identity: identityv1.NewIdentityServiceClient(conn),
+	}
+}
+
+// Signatures returns the server's cached signature verification. A record
+// the server has no verification for comes back as an empty status.
+func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureStatus, error) {
+	resp, err := s.sign.Verify(ctx, &signv1.VerifyRequest{RecordRef: &corev1.RecordRef{Cid: cid}, FromServer: true})
+	if status.Code(err) == codes.NotFound {
+		return &SignatureStatus{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("verify: %w", err)
+	}
+	return signatureStatusFromRPC(resp), nil
+}
+
+// ScanReports returns the scan reports attached to a record, in server order.
+// A referrer that does not decode as a scan report is skipped.
+func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport, error) {
+	stream, err := s.store.PullReferrer(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pulling scan reports: %w", err)
+	}
+	typ := corev1.ScanReportReferrerType
+	if err := stream.Send(&storev1.PullReferrerRequest{RecordRef: &corev1.RecordRef{Cid: cid}, ReferrerType: &typ}); err != nil {
+		return nil, fmt.Errorf("pulling scan reports: %w", err)
+	}
+	if err := stream.CloseSend(); err != nil {
+		return nil, fmt.Errorf("pulling scan reports: %w", err)
+	}
+	var out []ScanReport
+	for {
+		resp, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("pulling scan reports: %w", err)
+		}
+		var r securityv1.ScanReport
+		if r.UnmarshalReferrer(resp.GetReferrer()) != nil {
+			continue
+		}
+		out = append(out, scanReportFromRPC(&r))
+	}
+}
+
+// IdentityStatus returns the last verification of a record's identity and
+// ownership claims. A record the server knows no claims for comes back empty.
+func (s *TrustSource) IdentityStatus(ctx context.Context, cid string) (*IdentityStatus, error) {
+	resp, err := s.identity.GetIdentityStatus(ctx, &identityv1.GetIdentityStatusRequest{Cid: &cid})
+	if status.Code(err) == codes.NotFound {
+		return &IdentityStatus{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("identity status: %w", err)
+	}
+	return identityStatusFromRPC(resp), nil
+}
+
+// Info pulls the record and returns its metadata, matching "dirctl info".
+func (s *TrustSource) Info(ctx context.Context, cid string) (*RecordInfo, error) {
+	record, err := pullRecord(ctx, s.store, cid)
+	if err != nil {
+		return nil, err
+	}
+	return recordInfoFrom(cid, record), nil
+}
+
+// ScanRollup folds scan reports into one verdict: unsafe if any report is,
+// safe if at least one report exists, otherwise not scanned.
+func ScanRollup(reports []ScanReport) ScanVerdict {
+	if len(reports) == 0 {
+		return ScanNone
+	}
+	for _, r := range reports {
+		if !r.Safe {
+			return ScanUnsafe
+		}
+	}
+	return ScanSafe
+}
+
+// IsUnsupported reports whether err says the server does not implement the
+// call, as an older directory does.
+func IsUnsupported(err error) bool {
+	var se interface{ GRPCStatus() *status.Status }
+	return errors.As(err, &se) && se.GRPCStatus().Code() == codes.Unimplemented
+}
+
+func signatureStatusFromRPC(resp *signv1.VerifyResponse) *SignatureStatus {
+	out := &SignatureStatus{Success: resp.GetSuccess(), Error: resp.GetErrorMessage()}
+	for _, si := range resp.GetSigners() {
+		switch {
+		case si.GetOidc() != nil:
+			out.Signers = append(out.Signers, Signer{Kind: SignerOIDC, Issuer: si.GetOidc().GetIssuer(), Subject: si.GetOidc().GetSubject()})
+		case si.GetKey() != nil:
+			out.Signers = append(out.Signers, Signer{Kind: SignerKey, Algorithm: si.GetKey().GetAlgorithm(), PublicKey: si.GetKey().GetPublicKey()})
+		}
+	}
+	return out
+}
+
+func scanReportFromRPC(r *securityv1.ScanReport) ScanReport {
+	out := ScanReport{
+		Scanner:     "unknown",
+		Version:     r.GetScannerVersion(),
+		Safe:        r.GetIsSafe(),
+		MaxSeverity: severityName(r.GetMaxSeverity()),
+		ScannedAt:   r.GetScannedAt(),
+	}
+	switch r.GetScannerType() {
+	case securityv1.ScannerType_SCANNER_TYPE_MCP:
+		out.Scanner = "mcp"
+	case securityv1.ScannerType_SCANNER_TYPE_SKILL:
+		out.Scanner = "skill"
+	}
+	for _, f := range r.GetFindings() {
+		out.Findings = append(out.Findings, Finding{
+			RuleID:   f.GetRuleId(),
+			Severity: severityName(f.GetSeverity()),
+			Message:  f.GetMessage(),
+			Location: f.GetLocation(),
+		})
+	}
+	return out
+}
+
+func severityName(s securityv1.Severity) string {
+	if s == securityv1.Severity_SEVERITY_UNSPECIFIED {
+		return ""
+	}
+	return strings.ToLower(s.ShortName())
+}
+
+func identityStatusFromRPC(resp *identityv1.GetIdentityStatusResponse) *IdentityStatus {
+	return &IdentityStatus{Identity: claimCheckFromRPC(resp.GetIdentity()), Owner: claimCheckFromRPC(resp.GetOwner())}
+}
+
+func claimCheckFromRPC(c *identityv1.ClaimVerification) *ClaimCheck {
+	if c == nil {
+		return nil
+	}
+	out := &ClaimCheck{Subject: c.GetSubject(), Error: c.GetError()}
+	switch c.GetStatus() {
+	case identityv1.ClaimVerificationStatus_CLAIM_VERIFICATION_STATUS_VERIFIED:
+		out.State = ClaimVerified
+	case identityv1.ClaimVerificationStatus_CLAIM_VERIFICATION_STATUS_FAILED:
+		out.State = ClaimFailed
+	}
+	if c.GetVerifiedAt() != nil {
+		out.VerifiedAt = c.GetVerifiedAt().AsTime()
+	}
+	return out
+}
+
+// pullRecord pulls one record by CID over a store client.
+func pullRecord(ctx context.Context, store storev1.StoreServiceClient, cid string) (*corev1.Record, error) {
+	stream, err := store.Pull(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("opening pull stream: %w", err)
+	}
+	if err := stream.Send(&corev1.RecordRef{Cid: cid}); err != nil {
+		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
+	}
+	if err := stream.CloseSend(); err != nil {
+		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
+	}
+	record, err := stream.Recv()
+	if err != nil {
+		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
+	}
+	return record, nil
+}

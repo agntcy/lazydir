@@ -195,7 +195,7 @@ func (app *Gui) clearFilter(g *gocui.Gui, v *gocui.View) error {
 }
 
 // recordToggleInfo opens/closes the info popup for the currently highlighted
-// record, fetching details via the directory's PullInfo RPC.
+// record, fetching its metadata from the directory.
 func (app *Gui) recordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	if app.state.browse == browseNetwork {
 		return app.netRecordToggleInfo(g, v)
@@ -234,7 +234,7 @@ func (app *Gui) fetchRecordInfo(cid string) {
 		return
 	}
 
-	info, err := client.PullInfo(context.Background(), cid)
+	info, err := client.TrustSource().Info(context.Background(), cid)
 	app.g.Update(func(g *gocui.Gui) error {
 		if app.state.recordInfoCID != cid {
 			return nil
