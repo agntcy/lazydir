@@ -157,11 +157,11 @@ type appState struct {
 	cancelLoad context.CancelFunc
 
 	// inline record info toggle (records panel)
-	recordInfoCID     string // CID of the record whose info is expanded, "" if none
-	recordInfoText    string // cached description text
-	recordInfoError   bool   // true when recordInfoText is an error message
-	recordInfoTrust   string // record info toggle's trust line, shown below recordInfoText
-	recordInfoLoading bool   // fetch in progress
+	recordInfoCID     string       // CID of the record whose info is expanded, "" if none
+	recordInfoText    string       // cached description text
+	recordInfoError   bool         // true when recordInfoText is an error message
+	recordInfoLoading bool         // fetch in progress
+	recordTrust       *recordTrust // trust details of the record whose info is open, nil if none
 
 	// distinct values usable as filter options for each category, as returned
 	// by the server's ListFilterValues RPC (complete and present-only). Empty

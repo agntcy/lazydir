@@ -1,0 +1,377 @@
+// Copyright AGNTCY Contributors (https://github.com/agntcy)
+// SPDX-License-Identifier: Apache-2.0
+
+package gui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/agntcy/lazydir/internal/dirclient"
+	"github.com/jesseduffield/gocui"
+)
+
+// trustFetchTimeout bounds each of the info popup's trust calls.
+const trustFetchTimeout = 10 * time.Second
+
+// maxFindingsPerReport caps the findings listed under one scan report.
+const maxFindingsPerReport = 20
+
+// section is one independently loading part of the info popup.
+type section[T any] struct {
+	loading bool
+	val     T
+	err     error
+}
+
+// recordTrust holds the trust details of the record whose info popup is open.
+// Fetch results only land while it is app.state.recordTrust.
+type recordTrust struct {
+	cid     string
+	summary *dirclient.RecordSummary // set for local records; nil → derive from details
+	sigs    section[*dirclient.SignatureStatus]
+	scans   section[[]dirclient.ScanReport]
+	ident   section[*dirclient.IdentityStatus]
+	info    section[*dirclient.RecordInfo]
+}
+
+func newRecordTrust(cid string, summary *dirclient.RecordSummary) *recordTrust {
+	return &recordTrust{
+		cid:     cid,
+		summary: summary,
+		sigs:    section[*dirclient.SignatureStatus]{loading: true},
+		scans:   section[[]dirclient.ScanReport]{loading: true},
+		ident:   section[*dirclient.IdentityStatus]{loading: true},
+		info:    section[*dirclient.RecordInfo]{loading: true},
+	}
+}
+
+// startTrustFetch fetches each section of rt from src concurrently and
+// re-renders the info popup as each one lands.
+func (app *Gui) startTrustFetch(rt *recordTrust, src *dirclient.TrustSource) {
+	run := func(fetch func(ctx context.Context) func() bool) {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), trustFetchTimeout)
+			apply := fetch(ctx)
+			cancel()
+			app.g.Update(func(g *gocui.Gui) error {
+				if apply() {
+					app.renderInfoPopup(g)
+				}
+				return nil
+			})
+		}()
+	}
+	run(func(ctx context.Context) func() bool {
+		v, err := src.Signatures(ctx, rt.cid)
+		return func() bool { return app.applyTrustSigs(rt, v, err) }
+	})
+	run(func(ctx context.Context) func() bool {
+		v, err := src.ScanReports(ctx, rt.cid)
+		return func() bool { return app.applyTrustScans(rt, v, err) }
+	})
+	run(func(ctx context.Context) func() bool {
+		v, err := src.IdentityStatus(ctx, rt.cid)
+		return func() bool { return app.applyTrustIdent(rt, v, err) }
+	})
+	run(func(ctx context.Context) func() bool {
+		v, err := src.Info(ctx, rt.cid)
+		return func() bool { return app.applyTrustInfo(rt, v, err) }
+	})
+}
+
+// applySection stores a fetch result in s, unless rt is no longer the open
+// popup's. It reports whether it stored it. Must run on the GUI goroutine.
+func applySection[T any](app *Gui, rt *recordTrust, s *section[T], v T, err error) bool {
+	if app.state.recordTrust != rt {
+		return false
+	}
+	*s = section[T]{val: v, err: err}
+	return true
+}
+
+func (app *Gui) applyTrustSigs(rt *recordTrust, v *dirclient.SignatureStatus, err error) bool {
+	return applySection(app, rt, &rt.sigs, v, err)
+}
+
+func (app *Gui) applyTrustScans(rt *recordTrust, v []dirclient.ScanReport, err error) bool {
+	return applySection(app, rt, &rt.scans, v, err)
+}
+
+func (app *Gui) applyTrustIdent(rt *recordTrust, v *dirclient.IdentityStatus, err error) bool {
+	return applySection(app, rt, &rt.ident, v, err)
+}
+
+func (app *Gui) applyTrustInfo(rt *recordTrust, v *dirclient.RecordInfo, err error) bool {
+	return applySection(app, rt, &rt.info, v, err)
+}
+
+// tri is a summary mark: a verdict the server gave, or unknown.
+type tri int
+
+const (
+	triUnknown tri = iota
+	triYes
+	triNo
+)
+
+// trustSummary is the info popup's Trusted / Verified / Safe line.
+type trustSummary struct{ trusted, verified, safe tri }
+
+func triOf(b bool) tri {
+	if b {
+		return triYes
+	}
+	return triNo
+}
+
+func triOfScan(v dirclient.ScanVerdict) tri {
+	switch v {
+	case dirclient.ScanSafe:
+		return triYes
+	case dirclient.ScanUnsafe:
+		return triNo
+	default:
+		return triUnknown
+	}
+}
+
+// summaryFromRecord is the summary line for a listed record, whose status
+// the server sent with the listing.
+func summaryFromRecord(r *dirclient.RecordSummary) trustSummary {
+	return trustSummary{trusted: triOf(r.Trusted), verified: triOf(r.Verified), safe: triOfScan(r.Scan)}
+}
+
+// summaryFromDetails derives the summary line from the fetched details. A
+// section still loading or failed leaves its mark unknown.
+func summaryFromDetails(rt *recordTrust) trustSummary {
+	var s trustSummary
+	if !rt.sigs.loading && rt.sigs.err == nil && rt.sigs.val != nil {
+		s.trusted = triOf(rt.sigs.val.Success)
+	}
+	if !rt.ident.loading && rt.ident.err == nil && rt.ident.val != nil && rt.ident.val.Owner != nil {
+		switch rt.ident.val.Owner.State {
+		case dirclient.ClaimVerified:
+			s.verified = triYes
+		case dirclient.ClaimFailed:
+			s.verified = triNo
+		}
+	}
+	if !rt.scans.loading && rt.scans.err == nil {
+		s.safe = triOfScan(dirclient.ScanRollup(rt.scans.val))
+	}
+	return s
+}
+
+// Info popup status marks: a check and a cross in the trust badges' colors,
+// and a dim question mark for a status the server gave no verdict on.
+const (
+	markYes     = "✓"
+	markNo      = "✗"
+	markUnknown = "?"
+)
+
+func triMark(v tri, t Theme) string {
+	switch v {
+	case triYes:
+		return t.Color9 + markYes + t.Reset
+	case triNo:
+		return t.Color6 + markNo + t.Reset
+	default:
+		return t.Color10 + markUnknown + t.Reset
+	}
+}
+
+// formatTrustLine renders the summary line, each item led by its mark.
+func formatTrustLine(s trustSummary, t Theme) string {
+	return fmt.Sprintf("%s %sTrusted%s   %s %sVerified%s   %s %sSafe%s",
+		triMark(s.trusted, t), t.Color5, t.Reset,
+		triMark(s.verified, t), t.Color5, t.Reset,
+		triMark(s.safe, t), t.Color5, t.Reset)
+}
+
+// formatRecordTrust renders the info popup body: the summary line, then the
+// Signatures, Scans, Identity & ownership and Metadata sections.
+func formatRecordTrust(rt *recordTrust, t Theme) string {
+	summary := summaryFromDetails(rt)
+	if rt.summary != nil {
+		summary = summaryFromRecord(rt.summary)
+	}
+	var sb strings.Builder
+	sb.WriteString(formatTrustLine(summary, t))
+	writeSection(&sb, "Signatures", rt.sigs, formatSignatures, t)
+	writeSection(&sb, "Scans", rt.scans, formatScans, t)
+	writeSection(&sb, "Identity & ownership", rt.ident, formatIdentity, t)
+	writeSection(&sb, "Metadata", rt.info, formatMetadata, t)
+	return sb.String()
+}
+
+// writeSection appends a heading and the section's lines, or its loading,
+// unsupported or error note, each line indented once.
+func writeSection[T any](sb *strings.Builder, heading string, s section[T], render func(T, Theme) []string, t Theme) {
+	fmt.Fprintf(sb, "\n\n%s%s%s", t.Color5, heading, t.Reset)
+	var lines []string
+	switch {
+	case s.loading:
+		lines = []string{muted("loading…", t)}
+	case dirclient.IsUnsupported(s.err):
+		lines = []string{muted("not supported by this server", t)}
+	case s.err != nil:
+		lines = []string{t.Color6 + s.err.Error() + t.Reset}
+	default:
+		lines = render(s.val, t)
+	}
+	for _, l := range lines {
+		sb.WriteString("\n" + indent1 + l)
+	}
+}
+
+func muted(s string, t Theme) string { return t.Color10 + s + t.Reset }
+
+// shortKey shortens a public key to its first 16 characters.
+func shortKey(k string) string {
+	const n = 16
+	if len(k) <= n {
+		return k
+	}
+	return k[:n] + "…"
+}
+
+func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
+	if s == nil {
+		s = &dirclient.SignatureStatus{}
+	}
+	var lines []string
+	switch {
+	case s.Success:
+		noun := "signers"
+		if len(s.Signers) == 1 {
+			noun = "signer"
+		}
+		lines = append(lines, fmt.Sprintf("%s%d verified %s%s", t.Color9, len(s.Signers), noun, t.Reset))
+	case s.Error != "":
+		lines = append(lines, t.Color6+s.Error+t.Reset)
+	case len(s.Signers) == 0:
+		return []string{muted("unsigned", t)}
+	}
+	for _, sg := range s.Signers {
+		if sg.Kind == dirclient.SignerKey {
+			lines = append(lines, fmt.Sprintf("%skey%s   %s  %s", t.Color10, t.Reset, sg.Algorithm, shortKey(sg.PublicKey)))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%soidc%s  %s  %s", t.Color10, t.Reset, sg.Issuer, sg.Subject))
+	}
+	return lines
+}
+
+func formatScans(reports []dirclient.ScanReport, t Theme) []string {
+	var lines []string
+	switch dirclient.ScanRollup(reports) {
+	case dirclient.ScanSafe:
+		lines = append(lines, t.Color9+"safe"+t.Reset)
+	case dirclient.ScanUnsafe:
+		lines = append(lines, t.Color6+"unsafe"+t.Reset)
+	default:
+		return []string{muted("not scanned", t)}
+	}
+	for _, r := range reports {
+		verdict := t.Color9 + "safe" + t.Reset
+		if !r.Safe {
+			verdict = t.Color6 + "unsafe" + t.Reset
+		}
+		parts := []string{strings.TrimSpace(r.Scanner + " " + r.Version), verdict}
+		if r.MaxSeverity != "" {
+			parts = append(parts, "max "+r.MaxSeverity)
+		}
+		if r.ScannedAt != "" {
+			parts = append(parts, t.Color3+r.ScannedAt+t.Reset)
+		}
+		lines = append(lines, strings.Join(parts, "  "))
+		for i, f := range r.Findings {
+			if i == maxFindingsPerReport {
+				lines = append(lines, indent1+muted(fmt.Sprintf("… %d more", len(r.Findings)-i), t))
+				break
+			}
+			lines = append(lines, indent1+formatFinding(f))
+		}
+	}
+	return lines
+}
+
+func formatFinding(f dirclient.Finding) string {
+	var parts []string
+	for _, p := range []string{f.Severity, f.RuleID, f.Message} {
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	line := strings.Join(parts, " ")
+	if f.Location != "" {
+		line += " (" + f.Location + ")"
+	}
+	return line
+}
+
+func formatIdentity(s *dirclient.IdentityStatus, t Theme) []string {
+	if s == nil {
+		s = &dirclient.IdentityStatus{}
+	}
+	var lines []string
+	claim := func(label string, c *dirclient.ClaimCheck) {
+		if c == nil {
+			lines = append(lines, fmt.Sprintf("%-8s  %s", label, muted("no claim verified yet", t)))
+			return
+		}
+		state := muted("not verified", t)
+		switch c.State {
+		case dirclient.ClaimVerified:
+			state = t.Color9 + "verified" + t.Reset
+		case dirclient.ClaimFailed:
+			state = t.Color6 + "failed" + t.Reset
+		}
+		parts := []string{label + strings.Repeat(" ", max(8-len(label), 0))}
+		if c.Subject != "" {
+			parts = append(parts, c.Subject)
+		}
+		parts = append(parts, state)
+		if !c.VerifiedAt.IsZero() {
+			parts = append(parts, t.Color3+c.VerifiedAt.Format(time.DateOnly)+t.Reset)
+		}
+		lines = append(lines, strings.Join(parts, "  "))
+		if c.Error != "" {
+			lines = append(lines, indent1+t.Color6+c.Error+t.Reset)
+		}
+	}
+	claim("owner", s.Owner)
+	claim("identity", s.Identity)
+	return lines
+}
+
+func formatMetadata(info *dirclient.RecordInfo, t Theme) []string {
+	if info == nil {
+		return []string{muted("no metadata", t)}
+	}
+	text := formatRecordInfo(info, t)
+	if text == "" {
+		return []string{muted("no metadata", t)}
+	}
+	return strings.Split(text, "\n")
+}
+
+// errorText lists the sections whose call failed (not those the server does
+// not support), one "<Section>: <error>" per line.
+func (rt *recordTrust) errorText() string {
+	var lines []string
+	add := func(name string, err error) {
+		if err != nil && !dirclient.IsUnsupported(err) {
+			lines = append(lines, name+": "+err.Error())
+		}
+	}
+	add("Signatures", rt.sigs.err)
+	add("Scans", rt.scans.err)
+	add("Identity & ownership", rt.ident.err)
+	add("Metadata", rt.info.err)
+	return strings.Join(lines, "\n")
+}

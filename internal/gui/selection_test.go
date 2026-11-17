@@ -308,33 +308,6 @@ func TestTrustBadges(t *testing.T) {
 	}
 }
 
-func TestFormatTrustLine(t *testing.T) {
-	tests := []struct {
-		rec  dirclient.RecordSummary
-		want string
-	}{
-		{dirclient.RecordSummary{}, "✗ Trusted   ✗ Verified   ? Safe"},
-		{dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe}, "✓ Trusted   ✓ Verified   ✓ Safe"},
-		{dirclient.RecordSummary{Scan: dirclient.ScanUnsafe}, "✗ Trusted   ✗ Verified   ✗ Safe"},
-	}
-	for _, tt := range tests {
-		raw := formatTrustLine(&tt.rec, defaultTheme)
-		if got := stripANSI(raw); got != tt.want {
-			t.Errorf("trust line = %q, want %q", got, tt.want)
-		}
-		if !strings.Contains(raw, defaultTheme.Color5+"Trusted"+defaultTheme.Reset) {
-			t.Errorf("Trusted label not in Color5: %q", raw)
-		}
-		// Marks share the row badges' colors.
-		if tt.rec.Trusted && !strings.Contains(raw, defaultTheme.Color9+markYes) {
-			t.Errorf("check mark not in Color9: %q", raw)
-		}
-		if !tt.rec.Trusted && !strings.Contains(raw, defaultTheme.Color6+markNo) {
-			t.Errorf("cross not in Color6: %q", raw)
-		}
-	}
-}
-
 func TestFormatRecordInfo_NoTrustLine(t *testing.T) {
 	// The trust line is rendered separately so it survives a PullInfo error
 	// and stays out of a copied error message.
@@ -345,24 +318,17 @@ func TestFormatRecordInfo_NoTrustLine(t *testing.T) {
 }
 
 func TestRecordInfoBody(t *testing.T) {
+	// Without trust details the body is the loading text or recordInfoText.
 	app := &Gui{}
-	app.state.recordInfoTrust = "TRUST"
-
 	app.state.recordInfoLoading = true
-	if got, isErr := app.recordInfoBody("loading"); got != "loading\nTRUST" || isErr {
+	if got, isErr := app.recordInfoBody("loading"); got != "loading" || isErr {
 		t.Errorf("loading body = %q, %v", got, isErr)
 	}
 
-	// A PullInfo error keeps the trust line, which the summary already holds.
 	app.state.recordInfoLoading = false
 	app.state.recordInfoText, app.state.recordInfoError = "pull failed", true
-	if got, isErr := app.recordInfoBody("loading"); got != "pull failed\nTRUST" || !isErr {
+	if got, isErr := app.recordInfoBody("loading"); got != "pull failed" || !isErr {
 		t.Errorf("error body = %q, %v", got, isErr)
-	}
-
-	app.state.recordInfoTrust = ""
-	if got, _ := app.recordInfoBody("loading"); got != "pull failed" {
-		t.Errorf("body without trust line = %q", got)
 	}
 }
 

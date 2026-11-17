@@ -159,7 +159,7 @@ func (app *Gui) openInfoPopup(g *gocui.Gui, sourcePanel string) {
 		app.state.popupPrevView = cv.Name()
 	}
 	app.state.infoPopupPanel = sourcePanel
-	app.state.recordInfoTrust = "" // only the record info toggle sets it
+	app.state.recordTrust = nil // only the record info toggle sets it
 	ipv.Clear()
 	_ = ipv.SetOrigin(0, 0)
 	ipv.Visible = true
@@ -246,21 +246,17 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 	g.SelFgColor = ipv.TitleColor
 }
 
-// recordInfoBody is the Records info popup's text: loading (while a fetch
-// runs) or recordInfoText, then the trust line, if any. It reports whether
-// the text is an error.
+// recordInfoBody is the Records info popup's text: the open record's trust
+// details, else loading (while a fetch runs) or recordInfoText. It reports
+// whether the text holds an error.
 func (app *Gui) recordInfoBody(loading string) (string, bool) {
-	text, isErr := app.state.recordInfoText, app.state.recordInfoError
+	if rt := app.state.recordTrust; rt != nil && rt.cid == app.state.recordInfoCID {
+		return formatRecordTrust(rt, app.theme), rt.errorText() != ""
+	}
 	if app.state.recordInfoLoading {
-		text, isErr = loading, false
+		return loading, false
 	}
-	if app.state.recordInfoTrust != "" {
-		if text != "" {
-			text += "\n"
-		}
-		text += app.state.recordInfoTrust
-	}
-	return text, isErr
+	return app.state.recordInfoText, app.state.recordInfoError
 }
 
 // infoPopupCopyError copies the current error message to the system clipboard.
@@ -283,7 +279,9 @@ func (app *Gui) infoPopupCopyError(g *gocui.Gui, v *gocui.View) error {
 			errText = app.state.filters.inlineDescText
 		}
 	case viewRecords:
-		if app.state.recordInfoError {
+		if rt := app.state.recordTrust; rt != nil && rt.cid == app.state.recordInfoCID {
+			errText = rt.errorText()
+		} else if app.state.recordInfoError {
 			errText = app.state.recordInfoText
 		}
 	}

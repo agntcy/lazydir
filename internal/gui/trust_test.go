@@ -1,0 +1,298 @@
+// Copyright AGNTCY Contributors (https://github.com/agntcy)
+// SPDX-License-Identifier: Apache-2.0
+
+package gui
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/agntcy/lazydir/internal/dirclient"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// trustCID and scannerMCP are the record and scanner the trust tests use.
+const (
+	trustCID   = "bafytrust"
+	scannerMCP = "mcp"
+)
+
+// loadedTrust is a recordTrust with every section loaded: one OIDC and one
+// key signer, a safe MCP scan, a verified owner claim and some metadata.
+func loadedTrust() *recordTrust {
+	rt := newRecordTrust(trustCID, nil)
+	rt.sigs = section[*dirclient.SignatureStatus]{val: &dirclient.SignatureStatus{Success: true, Signers: []dirclient.Signer{
+		{Kind: dirclient.SignerOIDC, Issuer: "https://github.com/login/oauth", Subject: "alice@example.com"},
+		{Kind: dirclient.SignerKey, Algorithm: "ecdsa-p256", PublicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"},
+	}}}
+	rt.scans = section[[]dirclient.ScanReport]{val: []dirclient.ScanReport{
+		{Scanner: scannerMCP, Version: "0.4.2", Safe: true, MaxSeverity: "info", ScannedAt: "2026-11-01T10:00:00Z"},
+	}}
+	rt.ident = section[*dirclient.IdentityStatus]{val: &dirclient.IdentityStatus{
+		Owner: &dirclient.ClaimCheck{Subject: "https://example.com", State: dirclient.ClaimVerified, VerifiedAt: time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)},
+	}}
+	rt.info = section[*dirclient.RecordInfo]{val: &dirclient.RecordInfo{CID: trustCID, SchemaVersion: "1.0.0"}}
+	return rt
+}
+
+func plainTrust(rt *recordTrust) string { return stripANSI(formatRecordTrust(rt, defaultTheme)) }
+
+func TestSummaryFromDetails(t *testing.T) {
+	t.Parallel()
+
+	if got := summaryFromDetails(newRecordTrust(trustCID, nil)); got != (trustSummary{}) {
+		t.Errorf("loading = %+v, want all unknown", got)
+	}
+	if got := summaryFromDetails(loadedTrust()); got != (trustSummary{triYes, triYes, triYes}) {
+		t.Errorf("loaded = %+v, want all yes", got)
+	}
+
+	rt := loadedTrust()
+	rt.sigs.val.Success = false
+	rt.ident.val.Owner.State = dirclient.ClaimFailed
+	rt.scans.val = nil
+	if got := summaryFromDetails(rt); got != (trustSummary{triNo, triNo, triUnknown}) {
+		t.Errorf("unverified = %+v, want no/no/unknown", got)
+	}
+
+	rt = loadedTrust()
+	rt.sigs.err = errors.New("boom")
+	rt.ident.val.Owner = nil
+	if got := summaryFromDetails(rt); got.trusted != triUnknown || got.verified != triUnknown {
+		t.Errorf("failed sigs, no owner = %+v, want unknown trusted and verified", got)
+	}
+}
+
+func TestFormatTrustLine(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		s    trustSummary
+		want string
+	}{
+		{trustSummary{}, "? Trusted   ? Verified   ? Safe"},
+		{trustSummary{triYes, triYes, triYes}, "✓ Trusted   ✓ Verified   ✓ Safe"},
+		{trustSummary{triNo, triNo, triNo}, "✗ Trusted   ✗ Verified   ✗ Safe"},
+	}
+	for _, tt := range tests {
+		raw := formatTrustLine(tt.s, defaultTheme)
+		if got := stripANSI(raw); got != tt.want {
+			t.Errorf("trust line = %q, want %q", got, tt.want)
+		}
+		if !strings.Contains(raw, defaultTheme.Color5+"Trusted"+defaultTheme.Reset) {
+			t.Errorf("Trusted label not in Color5: %q", raw)
+		}
+	}
+	raw := formatTrustLine(trustSummary{triYes, triNo, triUnknown}, defaultTheme)
+	for _, want := range []string{defaultTheme.Color9 + markYes, defaultTheme.Color6 + markNo, defaultTheme.Color10 + markUnknown} {
+		if !strings.Contains(raw, want) {
+			t.Errorf("trust line %q lacks %q", raw, want)
+		}
+	}
+}
+
+func TestSummaryFromRecord(t *testing.T) {
+	t.Parallel()
+
+	if got := summaryFromRecord(&dirclient.RecordSummary{}); got != (trustSummary{triNo, triNo, triUnknown}) {
+		t.Errorf("empty = %+v", got)
+	}
+	got := summaryFromRecord(&dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanUnsafe})
+	if got != (trustSummary{triYes, triYes, triNo}) {
+		t.Errorf("trusted unsafe = %+v", got)
+	}
+}
+
+func TestFormatRecordTrust_Order(t *testing.T) {
+	t.Parallel()
+
+	got := plainTrust(loadedTrust())
+	last := -1
+	for _, h := range []string{"Trusted", "Signatures", "Scans", "Identity & ownership", "Metadata"} {
+		i := strings.Index(got, h)
+		if i <= last {
+			t.Fatalf("%q out of order in:\n%s", h, got)
+		}
+		last = i
+	}
+	if !strings.Contains(got, "Schema version: 1.0.0") {
+		t.Errorf("metadata missing:\n%s", got)
+	}
+}
+
+func TestFormatRecordTrust_Loading(t *testing.T) {
+	t.Parallel()
+
+	got := plainTrust(newRecordTrust(trustCID, nil))
+	for _, h := range []string{"Signatures", "Scans", "Identity & ownership", "Metadata"} {
+		if !strings.Contains(got, h+"\n"+indent1+"loading…") {
+			t.Errorf("%s not loading in:\n%s", h, got)
+		}
+	}
+}
+
+func TestFormatSignatures(t *testing.T) {
+	t.Parallel()
+
+	got := plainTrust(loadedTrust())
+	for _, want := range []string{"2 verified signers", "https://github.com/login/oauth", "alice@example.com", "ecdsa-p256", "MFkwEwYHKoZIzj0C…"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("signatures lack %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "MFkwEwYHKoZIzj0CAQ") {
+		t.Errorf("public key not shortened:\n%s", got)
+	}
+
+	rt := loadedTrust()
+	rt.sigs.val = &dirclient.SignatureStatus{Error: "no signatures"}
+	if got := plainTrust(rt); !strings.Contains(got, "Signatures\n"+indent1+"no signatures") {
+		t.Errorf("failed verify:\n%s", got)
+	}
+	rt.sigs.val = &dirclient.SignatureStatus{}
+	if got := plainTrust(rt); !strings.Contains(got, "Signatures\n"+indent1+"unsigned") {
+		t.Errorf("unsigned:\n%s", got)
+	}
+}
+
+func TestFormatScans(t *testing.T) {
+	t.Parallel()
+
+	got := plainTrust(loadedTrust())
+	if !strings.Contains(got, "Scans\n"+indent1+"safe\n") {
+		t.Errorf("verdict not safe:\n%s", got)
+	}
+	for _, want := range []string{"mcp", "0.4.2", "2026-11-01T10:00:00Z"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("scan line lacks %q:\n%s", want, got)
+		}
+	}
+
+	rt := loadedTrust()
+	rt.scans.val = append(rt.scans.val, dirclient.ScanReport{Scanner: "skill", Safe: false, MaxSeverity: "high", Findings: []dirclient.Finding{
+		{RuleID: "R1", Severity: "high", Message: "shell exec", Location: "tool.py:3"},
+		{RuleID: "R2", Severity: "low", Message: "verbose"},
+	}})
+	got = plainTrust(rt)
+	if !strings.Contains(got, "Scans\n"+indent1+"unsafe\n") {
+		t.Errorf("verdict not unsafe:\n%s", got)
+	}
+	if !strings.Contains(got, "high R1 shell exec (tool.py:3)") || !strings.Contains(got, "low R2 verbose\n") {
+		t.Errorf("findings missing:\n%s", got)
+	}
+
+	rt.scans.val = nil
+	if got := plainTrust(rt); !strings.Contains(got, "Scans\n"+indent1+"not scanned\n") {
+		t.Errorf("no reports:\n%s", got)
+	}
+}
+
+func TestFormatScans_CapsFindings(t *testing.T) {
+	t.Parallel()
+
+	var findings []dirclient.Finding
+	for i := range 25 {
+		findings = append(findings, dirclient.Finding{RuleID: fmt.Sprintf("R%02d", i), Severity: "low", Message: "m"})
+	}
+	rt := loadedTrust()
+	rt.scans.val = []dirclient.ScanReport{{Scanner: scannerMCP, Findings: findings}}
+	got := plainTrust(rt)
+	if n := strings.Count(got, "low R"); n != maxFindingsPerReport {
+		t.Errorf("%d finding lines, want %d", n, maxFindingsPerReport)
+	}
+	if !strings.Contains(got, "… 5 more") {
+		t.Errorf("no overflow line:\n%s", got)
+	}
+}
+
+func TestFormatIdentity(t *testing.T) {
+	t.Parallel()
+
+	got := plainTrust(loadedTrust())
+	if !strings.Contains(got, "owner") || !strings.Contains(got, "https://example.com  verified  2026-11-02") {
+		t.Errorf("owner claim:\n%s", got)
+	}
+	if !strings.Contains(got, "identity  no claim verified yet") {
+		t.Errorf("identity claim:\n%s", got)
+	}
+
+	rt := loadedTrust()
+	rt.ident.val.Owner = &dirclient.ClaimCheck{Subject: "https://example.com", State: dirclient.ClaimFailed, Error: "dns txt missing"}
+	if got := plainTrust(rt); !strings.Contains(got, "failed") || !strings.Contains(got, "dns txt missing") {
+		t.Errorf("failed claim:\n%s", got)
+	}
+}
+
+func TestFormatRecordTrust_Unsupported(t *testing.T) {
+	t.Parallel()
+
+	rt := loadedTrust()
+	rt.ident = section[*dirclient.IdentityStatus]{err: status.Error(codes.Unimplemented, "")}
+	if got := plainTrust(rt); !strings.Contains(got, "Identity & ownership\n"+indent1+"not supported by this server") {
+		t.Errorf("unsupported:\n%s", got)
+	}
+	if e := rt.errorText(); e != "" {
+		t.Errorf("errorText = %q, want empty", e)
+	}
+}
+
+func TestFormatRecordTrust_SectionError(t *testing.T) {
+	t.Parallel()
+
+	rt := loadedTrust()
+	rt.scans = section[[]dirclient.ScanReport]{err: errors.New("boom")}
+	got := plainTrust(rt)
+	if !strings.Contains(got, "Scans\n"+indent1+"boom") {
+		t.Errorf("scan error:\n%s", got)
+	}
+	if !strings.Contains(got, "2 verified signers") || !strings.Contains(got, "Schema version: 1.0.0") {
+		t.Errorf("other sections hidden:\n%s", got)
+	}
+	if e := rt.errorText(); e != "Scans: boom" {
+		t.Errorf("errorText = %q", e)
+	}
+}
+
+func TestApplyTrust_DropsStale(t *testing.T) {
+	t.Parallel()
+
+	app := &Gui{}
+	rtA, rtB := newRecordTrust("a", nil), newRecordTrust("b", nil)
+	app.state.recordTrust = rtB
+	v := &dirclient.SignatureStatus{Success: true}
+
+	if app.applyTrustSigs(rtA, v, nil) {
+		t.Error("stale result applied")
+	}
+	if !rtA.sigs.loading || !rtB.sigs.loading {
+		t.Error("stale result changed a section")
+	}
+	if !app.applyTrustSigs(rtB, v, nil) {
+		t.Error("current result dropped")
+	}
+	if rtB.sigs.loading || rtB.sigs.val != v {
+		t.Errorf("sigs = %+v", rtB.sigs)
+	}
+}
+
+func TestRecordInfoBody_Trust(t *testing.T) {
+	t.Parallel()
+
+	app := &Gui{theme: defaultTheme}
+	rt := loadedTrust()
+	app.state.recordInfoCID = trustCID
+	app.state.recordTrust = rt
+	got, isErr := app.recordInfoBody("loading")
+	if got != formatRecordTrust(rt, defaultTheme) || isErr {
+		t.Errorf("body = %q, %v", got, isErr)
+	}
+
+	rt.scans = section[[]dirclient.ScanReport]{err: errors.New("boom")}
+	if _, isErr := app.recordInfoBody("loading"); !isErr {
+		t.Error("section error not reported")
+	}
+}

@@ -279,3 +279,42 @@ func TestDir_ListFilterValues(t *testing.T) {
 		}
 	}
 }
+
+// TestDir_TrustDetails fetches the info popup's trust details for a freshly
+// pushed record: unsigned, never scanned and without claims, every call must
+// answer (or report the RPC unsupported) rather than fail.
+func TestDir_TrustDetails(t *testing.T) {
+	addr := requireDaemon(t)
+	dirctl := dirctlBin(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	cid, _ := seedRecord(t, ctx, addr, dirctl)
+
+	c, err := dirclient.Connect(ctx, dirclient.Config{ServerAddress: addr, AuthMode: "insecure"})
+	if err != nil {
+		t.Fatalf("Connect(%s): %v", addr, err)
+	}
+	defer c.Close()
+	src := c.TrustSource()
+
+	if sigs, err := src.Signatures(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+		t.Errorf("Signatures: %v", err)
+	} else if err == nil && (sigs.Success || len(sigs.Signers) != 0) {
+		t.Errorf("unsigned record reported signed: %+v", sigs)
+	}
+	if reports, err := src.ScanReports(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+		t.Errorf("ScanReports: %v", err)
+	} else if len(reports) != 0 {
+		t.Errorf("unscanned record has reports: %+v", reports)
+	}
+	if _, err := src.IdentityStatus(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+		t.Errorf("IdentityStatus: %v", err)
+	}
+	if info, err := src.Info(ctx, cid); err != nil {
+		t.Errorf("Info: %v", err)
+	} else if info.CID != cid {
+		t.Errorf("Info CID = %q, want %q", info.CID, cid)
+	}
+}
