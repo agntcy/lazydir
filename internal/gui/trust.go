@@ -31,6 +31,9 @@ type section[T any] struct {
 type recordTrust struct {
 	cid     string
 	summary *dirclient.RecordSummary // set for local records; nil → derive from details
+	header  string                   // network rows: sync error and search-result info, shown under the summary
+	peer    string                   // peer ID when the details come from that peer, "" otherwise
+	noFetch bool                     // no source to ask: only the summary and header render
 	sigs    section[*dirclient.SignatureStatus]
 	scans   section[[]dirclient.ScanReport]
 	ident   section[*dirclient.IdentityStatus]
@@ -201,6 +204,15 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 	}
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
+	if rt.header != "" {
+		sb.WriteString("\n\n" + strings.TrimRight(rt.header, "\n"))
+	}
+	if rt.peer != "" {
+		sb.WriteString("\n\n" + t.Color2 + fmt.Sprintf(netStateReportedByPeer, rt.peer) + t.Reset)
+	}
+	if rt.noFetch {
+		return sb.String()
+	}
 	writeSection(&sb, "Signatures", rt.sigs, formatSignatures, t)
 	writeSection(&sb, "Scans", rt.scans, formatScans, t)
 	writeSection(&sb, "Identity & ownership", rt.ident, formatIdentity, t)

@@ -37,6 +37,9 @@ const (
 	netStateFetching    = "Fetching from peer…"
 	netStateUnreachable = noticePeerUnreachable + "\nS sync it into this node"
 	netStateNoAddress   = noticeNoDirAddr
+	// netStateReportedByPeer labels trust details fetched from the announcing
+	// peer, formatted with its peer ID.
+	netStateReportedByPeer = "reported by peer %s"
 )
 
 // browseMode selects which records the Filters, Records and Preview panels
@@ -949,26 +952,81 @@ func (app *Gui) applyNetworkSync(ctx context.Context, rows []dirclient.NetworkRe
 	app.renderNetRecords()
 }
 
-// netRecordToggleInfo is `i` in network mode: on a failed row it toggles the
-// Records info popup with the sync error; other rows have no info.
+// trustOrigin is where a network row's trust details come from.
+type trustOrigin int
+
+const (
+	originNode   trustOrigin = iota // synced into this node: ask it
+	originPeer                      // ask the announcing peer
+	originNoAddr                    // the peer announced no address: nothing to ask
+)
+
+// netTrustOrigin picks where a network row's trust details come from.
+func netTrustOrigin(r dirclient.NetworkResult, st netSyncEntry) trustOrigin {
+	switch {
+	case st.status == netSynced:
+		return originNode
+	case r.DirAddr == "":
+		return originNoAddr
+	default:
+		return originPeer
+	}
+}
+
+// netRecordToggleInfo is `i` in network mode: it toggles the Records info
+// popup with the row's trust details, from this node once synced and from
+// the announcing peer otherwise. A failed row also shows its sync error.
 func (app *Gui) netRecordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	r, ok := app.netCursorRow()
 	if !ok {
-		return nil
-	}
-	st := app.state.net.status[r.CID]
-	if st.status != netFailed {
 		return nil
 	}
 	if app.state.recordInfoCID == r.CID {
 		_ = app.closeInfoPopup(g, v)
 		return app.focusTo(g, viewRecords)
 	}
+	client := app.state.client
+	if client == nil {
+		return nil
+	}
+	st := app.state.net.status[r.CID]
+	origin := netTrustOrigin(r, st)
+
+	rt := newRecordTrust(r.CID, nil)
+	state := ""
+	if origin == originNoAddr {
+		state = netStateNoAddress
+	}
+	rt.header = networkInfoText(r, app.theme, state)
+	if st.status == netFailed {
+		rt.header = app.theme.Color6 + st.err + app.theme.Reset + "\n\n" + rt.header
+	}
+
 	app.state.recordInfoCID = r.CID
-	app.state.recordInfoText = st.err
-	app.state.recordInfoError = true
+	app.state.recordInfoText = ""
+	app.state.recordInfoError = false
 	app.state.recordInfoLoading = false
 	app.openInfoPopup(g, viewRecords)
+	app.state.recordTrust = rt
+
+	switch origin {
+	case originNode:
+		app.startTrustFetch(rt, client.TrustSource())
+	case originNoAddr:
+		rt.noFetch = true
+	case originPeer:
+		rt.peer = r.PeerID
+		p, err := app.peerFor(r.DirAddr)
+		if err != nil {
+			rt.sigs = section[*dirclient.SignatureStatus]{err: err}
+			rt.scans = section[[]dirclient.ScanReport]{err: err}
+			rt.ident = section[*dirclient.IdentityStatus]{err: err}
+			rt.info = section[*dirclient.RecordInfo]{err: err}
+			break
+		}
+		app.startTrustFetch(rt, p.TrustSource())
+	}
+	app.renderInfoPopup(g)
 	return nil
 }
 

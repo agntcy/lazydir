@@ -17,8 +17,10 @@ import (
 
 // trustCID and scannerMCP are the record and scanner the trust tests use.
 const (
-	trustCID   = "bafytrust"
-	scannerMCP = "mcp"
+	trustCID      = "bafytrust"
+	scannerMCP    = "mcp"
+	trustPeer     = "12D3KooWpeer"
+	trustPeerAddr = "trustpeer:8888"
 )
 
 // loadedTrust is a recordTrust with every section loaded: one OIDC and one
@@ -294,5 +296,68 @@ func TestRecordInfoBody_Trust(t *testing.T) {
 	rt.scans = section[[]dirclient.ScanReport]{err: errors.New("boom")}
 	if _, isErr := app.recordInfoBody("loading"); !isErr {
 		t.Error("section error not reported")
+	}
+}
+
+func TestFormatRecordTrust_PeerLabel(t *testing.T) {
+	t.Parallel()
+
+	r := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeer, DirAddr: trustPeerAddr}
+	rt := loadedTrust()
+	rt.header = networkInfoText(r, defaultTheme, "")
+	rt.peer = r.PeerID
+	got := plainTrust(rt)
+	summary, header, label, sigs := strings.Index(got, "Trusted"), strings.Index(got, trustPeer), strings.Index(got, "reported by peer 12D3KooWpeer"), strings.Index(got, "Signatures")
+	if summary < 0 || header <= summary || label <= header || sigs <= label {
+		t.Errorf("want summary, header, label, sections in order:\n%s", got)
+	}
+
+	rt.peer = ""
+	if strings.Contains(plainTrust(rt), "reported by peer") {
+		t.Error("label shown for a record from this node")
+	}
+}
+
+func TestFormatRecordTrust_PeerAllFailed(t *testing.T) {
+	t.Parallel()
+
+	rt := newRecordTrust(trustCID, nil)
+	rt.header = "CID      " + trustCID
+	rt.peer = trustPeer
+	fail := errors.New("unauthenticated")
+	rt.sigs = section[*dirclient.SignatureStatus]{err: fail}
+	rt.scans = section[[]dirclient.ScanReport]{err: fail}
+	rt.ident = section[*dirclient.IdentityStatus]{err: fail}
+	rt.info = section[*dirclient.RecordInfo]{err: fail}
+
+	got := plainTrust(rt)
+	if !strings.HasPrefix(got, "? Trusted   ? Verified   ? Safe") {
+		t.Errorf("summary not all unknown:\n%s", got)
+	}
+	if !strings.Contains(got, "CID      "+trustCID) || !strings.Contains(got, "reported by peer 12D3KooWpeer") {
+		t.Errorf("header or label missing:\n%s", got)
+	}
+	if n := strings.Count(got, indent1+"unauthenticated"); n != 4 {
+		t.Errorf("%d section errors, want 4:\n%s", n, got)
+	}
+	if n := len(strings.Split(rt.errorText(), "\n")); n != 4 {
+		t.Errorf("errorText has %d lines, want 4: %q", n, rt.errorText())
+	}
+}
+
+func TestFormatRecordTrust_NoAddr(t *testing.T) {
+	t.Parallel()
+
+	r := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeer}
+	rt := newRecordTrust(trustCID, nil)
+	rt.header = networkInfoText(r, defaultTheme, netStateNoAddress)
+	rt.noFetch = true
+
+	got := plainTrust(rt)
+	if !strings.HasPrefix(got, "? Trusted   ? Verified   ? Safe") || !strings.Contains(got, noticeNoDirAddr) {
+		t.Errorf("no-address popup:\n%s", got)
+	}
+	if strings.Contains(got, "Signatures") || strings.Contains(got, "loading…") {
+		t.Errorf("sections rendered without a source:\n%s", got)
 	}
 }
