@@ -156,8 +156,12 @@ func TestFormatSignatures(t *testing.T) {
 		t.Errorf("failed verify:\n%s", got)
 	}
 	rt.sigs.val = &dirclient.SignatureStatus{}
-	if got := plainTrust(rt); !strings.Contains(got, "Signatures\n"+indent1+"unsigned") {
+	if got := plainTrust(rt); !strings.Contains(got, "Signatures\n"+indent1+"no verified signatures") {
 		t.Errorf("unsigned:\n%s", got)
+	}
+	// The empty state is a muted note, not an error.
+	if raw := formatRecordTrust(rt, defaultTheme); !strings.Contains(raw, defaultTheme.Color10+"no verified signatures") {
+		t.Errorf("empty signatures not muted: %q", raw)
 	}
 }
 

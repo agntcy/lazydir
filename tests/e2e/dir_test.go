@@ -301,7 +301,7 @@ func TestDir_TrustDetails(t *testing.T) {
 
 	if sigs, err := src.Signatures(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
 		t.Errorf("Signatures: %v", err)
-	} else if err == nil && (sigs.Success || len(sigs.Signers) != 0) {
+	} else if err == nil && (sigs.Success || len(sigs.Signers) != 0 || sigs.Error != "") {
 		t.Errorf("unsigned record reported signed: %+v", sigs)
 	}
 	if reports, err := src.ScanReports(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {

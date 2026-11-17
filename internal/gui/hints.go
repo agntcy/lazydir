@@ -171,7 +171,7 @@ var networkRecordsBindings = panelBindings{
 	bindings: []binding{
 		{keyNavigate, hintNavigate, true},
 		{keyEnter, "open preview", true},
-		{"i", "sync failure info", false},
+		{"i", "record trust info", true},
 		{keySpace, "select record", true},
 		{"ctrl+a", "select all", false},
 		{"S", "sync record / selection", true},

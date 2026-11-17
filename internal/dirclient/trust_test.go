@@ -347,3 +347,19 @@ func TestTrustSource_Unimplemented(t *testing.T) {
 		t.Errorf("err = %v, want unsupported", err)
 	}
 }
+
+// The server answers an unsigned record (or one whose signatures never
+// verified) with this message; it is the empty state, not an error.
+func TestTrustSource_NoVerifiedSignaturesIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	msg := "no verified signatures found"
+	src := newFakeTrustSource(t, &fakeSign{verify: func(*signv1.VerifyRequest) (*signv1.VerifyResponse, error) {
+		return &signv1.VerifyResponse{Success: false, ErrorMessage: &msg}, nil
+	}}, &fakeStore{}, &fakeIdentity{})
+
+	got, err := src.Signatures(context.Background(), testCID)
+	if err != nil || got.Success || got.Error != "" || len(got.Signers) != 0 {
+		t.Errorf("Signatures = %+v, %v; want empty status", got, err)
+	}
+}

@@ -36,6 +36,10 @@ type Signer struct {
 	Algorithm, PublicKey string // SignerKey
 }
 
+// noVerifiedSignatures is the dir server's Verify message for a record with no
+// verified signature: unsigned, or none of its signatures verified (yet).
+const noVerifiedSignatures = "no verified signatures found"
+
 // SignatureStatus is the server's cached signature verification of a record.
 type SignatureStatus struct {
 	Success bool
@@ -118,7 +122,11 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 	if err != nil {
 		return nil, fmt.Errorf("verify: %w", err)
 	}
-	return signatureStatusFromRPC(resp), nil
+	out := signatureStatusFromRPC(resp)
+	if !out.Success && out.Error == noVerifiedSignatures {
+		out.Error = "" // the server's answer for a record with no verified signature
+	}
+	return out, nil
 }
 
 // ScanReports returns the scan reports attached to a record, in server order.

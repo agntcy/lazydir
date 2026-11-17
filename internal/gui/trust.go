@@ -266,7 +266,7 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 	case s.Error != "":
 		lines = append(lines, t.Color6+s.Error+t.Reset)
 	case len(s.Signers) == 0:
-		return []string{muted("unsigned", t)}
+		return []string{muted("no verified signatures", t)}
 	}
 	for _, sg := range s.Signers {
 		if sg.Kind == dirclient.SignerKey {
