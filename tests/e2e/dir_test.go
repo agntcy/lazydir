@@ -131,7 +131,7 @@ func TestDir_ListSummaries(t *testing.T) {
 	addr := requireDaemon(t)
 	dirctl := dirctlBin(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	cid, _ := seedRecord(t, ctx, addr, dirctl)

@@ -125,6 +125,15 @@ func TestScanRollup(t *testing.T) {
 	if got := ScanRollup([]ScanReport{{Safe: true}, {Safe: false}}); got != ScanUnsafe {
 		t.Errorf("safe+unsafe = %v, want ScanUnsafe", got)
 	}
+	if got := ScanRollup([]ScanReport{{Safe: true}, {Unreadable: true}}); got != ScanUnknown {
+		t.Errorf("safe+unreadable = %v, want ScanUnknown", got)
+	}
+	if got := ScanRollup([]ScanReport{{Unreadable: true}}); got != ScanUnknown {
+		t.Errorf("only unreadable = %v, want ScanUnknown", got)
+	}
+	if got := ScanRollup([]ScanReport{{Unreadable: true}, {Safe: false}}); got != ScanUnsafe {
+		t.Errorf("unreadable+unsafe = %v, want ScanUnsafe", got)
+	}
 }
 
 func TestIsUnsupported(t *testing.T) {
@@ -259,6 +268,7 @@ func TestTrustSource_ScanReports(t *testing.T) {
 	reports := []*corev1.RecordReferrer{
 		ref(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true}),
 		ref(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_SKILL, IsSafe: false}),
+		{Type: corev1.ScanReportReferrerType, Data: nil}, // does not decode as a scan report
 	}
 	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{referrers: func(req *storev1.PullReferrerRequest) []*corev1.RecordReferrer {
 		if req.GetReferrerType() != corev1.ScanReportReferrerType || req.GetRecordRef().GetCid() != testCID {
@@ -271,7 +281,7 @@ func TestTrustSource_ScanReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].Scanner != "mcp" || !got[0].Safe || got[1].Scanner != "skill" || got[1].Safe {
+	if len(got) != 3 || got[0].Scanner != "mcp" || !got[0].Safe || got[1].Scanner != "skill" || got[1].Safe || !got[2].Unreadable {
 		t.Errorf("reports = %+v", got)
 	}
 }

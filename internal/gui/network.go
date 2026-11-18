@@ -39,7 +39,7 @@ const (
 	netStateNoAddress   = noticeNoDirAddr
 	// netStateReportedByPeer labels trust details fetched from the announcing
 	// peer, formatted with its peer ID.
-	netStateReportedByPeer = "reported by peer %s"
+	netStateReportedByPeer = "(reported by peer %s, not verified here)"
 )
 
 // browseMode selects which records the Filters, Records and Preview panels
@@ -992,15 +992,12 @@ func (app *Gui) netRecordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	st := app.state.net.status[r.CID]
 	origin := netTrustOrigin(r, st)
 
-	rt := newRecordTrust(r.CID, nil)
-	state := ""
-	if origin == originNoAddr {
-		state = netStateNoAddress
+	var peer *dirclient.PeerClient
+	var peerErr error
+	if origin == originPeer {
+		peer, peerErr = app.peerFor(r.DirAddr)
 	}
-	rt.header = networkInfoText(r, app.theme, state)
-	if st.status == netFailed {
-		rt.header = app.theme.Color6 + st.err + app.theme.Reset + "\n\n" + rt.header
-	}
+	rt := networkTrustFromRow(r, st, app.theme, peerErr)
 
 	app.state.recordInfoCID = r.CID
 	app.state.recordInfoText = ""
@@ -1009,25 +1006,44 @@ func (app *Gui) netRecordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	app.openInfoPopup(g, viewRecords)
 	app.state.recordTrust = rt
 
-	switch origin {
-	case originNode:
+	switch {
+	case origin == originNode:
 		app.startTrustFetch(rt, client.TrustSource())
+	case origin == originPeer && peerErr == nil:
+		app.startTrustFetch(rt, peer.TrustSource())
+	}
+	app.renderInfoPopup(g)
+	return nil
+}
+
+// networkTrustFromRow is the recordTrust netRecordToggleInfo opens for row r.
+// peerErr is the peerFor result when the details come from the peer; it is
+// ignored otherwise. It starts no fetch.
+func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, peerErr error) *recordTrust {
+	origin := netTrustOrigin(r, st)
+	rt := newRecordTrust(r.CID, nil)
+	state := ""
+	if origin == originNoAddr {
+		state = netStateNoAddress
+	}
+	rt.header = networkInfoText(r, t, state)
+	if st.status == netFailed {
+		rt.syncErr = st.err
+		rt.header = t.Color6 + st.err + t.Reset + "\n\n" + rt.header
+	}
+	switch origin {
 	case originNoAddr:
 		rt.noFetch = true
 	case originPeer:
 		rt.peer = r.PeerID
-		p, err := app.peerFor(r.DirAddr)
-		if err != nil {
-			rt.sigs = section[*dirclient.SignatureStatus]{err: err}
-			rt.scans = section[[]dirclient.ScanReport]{err: err}
-			rt.ident = section[*dirclient.IdentityStatus]{err: err}
-			rt.info = section[*dirclient.RecordInfo]{err: err}
-			break
+		if peerErr != nil {
+			rt.sigs = section[*dirclient.SignatureStatus]{err: peerErr}
+			rt.scans = section[[]dirclient.ScanReport]{err: peerErr}
+			rt.ident = section[*dirclient.IdentityStatus]{err: peerErr}
+			rt.info = section[*dirclient.RecordInfo]{err: peerErr}
 		}
-		app.startTrustFetch(rt, p.TrustSource())
 	}
-	app.renderInfoPopup(g)
-	return nil
+	return rt
 }
 
 // toggleNetSelected selects or unselects the network row under the cursor.

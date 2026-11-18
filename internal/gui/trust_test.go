@@ -21,6 +21,8 @@ const (
 	scannerMCP    = "mcp"
 	trustPeer     = "12D3KooWpeer"
 	trustPeerAddr = "trustpeer:8888"
+	syncBoom      = "sync boom"
+	otherCID      = "bafyother"
 )
 
 // loadedTrust is a recordTrust with every section loaded: one OIDC and one
@@ -311,9 +313,18 @@ func TestFormatRecordTrust_PeerLabel(t *testing.T) {
 	rt.header = networkInfoText(r, defaultTheme, "")
 	rt.peer = r.PeerID
 	got := plainTrust(rt)
-	summary, header, label, sigs := strings.Index(got, "Trusted"), strings.Index(got, trustPeer), strings.Index(got, "reported by peer 12D3KooWpeer"), strings.Index(got, "Signatures")
-	if summary < 0 || header <= summary || label <= header || sigs <= label {
-		t.Errorf("want summary, header, label, sections in order:\n%s", got)
+	first, _, _ := strings.Cut(got, "\n")
+	if !strings.HasPrefix(first, "✓ Trusted") || !strings.HasSuffix(first, "(reported by peer 12D3KooWpeer, not verified here)") {
+		t.Errorf("summary line lacks the peer label: %q", first)
+	}
+	if n := strings.Count(got, "reported by peer"); n != 1 {
+		t.Errorf("peer label shown %d times, want 1:\n%s", n, got)
+	}
+	if raw := formatRecordTrust(rt, defaultTheme); !strings.Contains(raw, defaultTheme.Color2+"(reported by peer") {
+		t.Errorf("peer label not in the accent color: %q", raw)
+	}
+	if strings.Index(got, "Signatures") < strings.Index(got, "CID") {
+		t.Errorf("want summary, header, sections in order:\n%s", got)
 	}
 
 	rt.peer = ""
@@ -363,5 +374,108 @@ func TestFormatRecordTrust_NoAddr(t *testing.T) {
 	}
 	if strings.Contains(got, "Signatures") || strings.Contains(got, "loading…") {
 		t.Errorf("sections rendered without a source:\n%s", got)
+	}
+}
+
+func TestNetworkTrustFromRow(t *testing.T) {
+	t.Parallel()
+
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeer, DirAddr: trustPeerAddr}
+	peerErr := errors.New("dial peer")
+	failed := netSyncEntry{status: netFailed, err: syncBoom}
+
+	// failed + address, peerFor error: Color6 header prefix, origin peer, four section errors
+	rt := networkTrustFromRow(row, failed, defaultTheme, peerErr)
+	if rt.syncErr != syncBoom || !strings.HasPrefix(rt.header, defaultTheme.Color6+syncBoom) {
+		t.Errorf("failed header: syncErr=%q header=%q", rt.syncErr, rt.header)
+	}
+	if rt.peer != trustPeer || rt.noFetch || !errors.Is(rt.sigs.err, peerErr) || !errors.Is(rt.scans.err, peerErr) || !errors.Is(rt.ident.err, peerErr) || !errors.Is(rt.info.err, peerErr) {
+		t.Errorf("want origin peer with peerFor on all sections: peer=%q noFetch=%v sigs=%v", rt.peer, rt.noFetch, rt.sigs.err)
+	}
+	app := &Gui{theme: defaultTheme}
+	app.state.recordInfoCID, app.state.recordTrust = rt.cid, rt
+	if _, isErr := app.recordInfoBody("loading"); !isErr {
+		t.Error("failed row must set isErr")
+	}
+	if et := rt.errorText(); !strings.HasPrefix(et, syncBoom) || !strings.Contains(et, peerErr.Error()) {
+		t.Errorf("errorText = %q, want sync boom then section errors", et)
+	}
+
+	// failed + address, peerFor ok: syncErr alone still sets isErr
+	rt = networkTrustFromRow(row, failed, defaultTheme, nil)
+	if rt.syncErr != syncBoom || rt.peer != trustPeer || rt.sigs.err != nil || rt.noFetch {
+		t.Errorf("failed without peerErr: %+v", rt)
+	}
+	app.state.recordTrust = rt
+	if _, isErr := app.recordInfoBody("loading"); !isErr {
+		t.Error("syncErr must set isErr")
+	}
+	if et := rt.errorText(); et != syncBoom {
+		t.Errorf("errorText = %q, want only sync boom", et)
+	}
+
+	// unsynced, no address: noFetch, no fetch, no error
+	rt = networkTrustFromRow(dirclient.NetworkResult{CID: trustCID, PeerID: trustPeer}, netSyncEntry{}, defaultTheme, peerErr)
+	if !rt.noFetch || rt.peer != "" || rt.syncErr != "" || rt.sigs.err != nil {
+		t.Errorf("no-addr: noFetch=%v peer=%q syncErr=%q sigs=%v", rt.noFetch, rt.peer, rt.syncErr, rt.sigs.err)
+	}
+	app.state.recordTrust = rt
+	if _, isErr := app.recordInfoBody("loading"); isErr {
+		t.Error("no-addr must not set isErr")
+	}
+
+	// synced: origin node, no error prefix, fetch left to the caller
+	rt = networkTrustFromRow(row, netSyncEntry{status: netSynced}, defaultTheme, peerErr)
+	if rt.peer != "" || rt.noFetch || rt.syncErr != "" || strings.Contains(rt.header, syncBoom) || rt.sigs.err != nil {
+		t.Errorf("synced: peer=%q noFetch=%v syncErr=%q header=%q", rt.peer, rt.noFetch, rt.syncErr, rt.header)
+	}
+}
+
+func TestNetRecordToggleInfo_NoClient(t *testing.T) {
+	t.Parallel()
+
+	app := &Gui{theme: defaultTheme}
+	app.state.net.results = []dirclient.NetworkResult{{CID: trustCID, PeerID: trustPeer, DirAddr: trustPeerAddr}}
+	app.state.recordInfoCID = otherCID
+	if err := app.netRecordToggleInfo(nil, nil); err != nil {
+		t.Fatalf("netRecordToggleInfo: %v", err)
+	}
+	if app.state.recordInfoCID != otherCID || app.state.recordTrust != nil {
+		t.Errorf("nil client must not open info: cid=%q rt=%v", app.state.recordInfoCID, app.state.recordTrust)
+	}
+}
+
+func TestFormatSignatures_PartialFailure(t *testing.T) {
+	t.Parallel()
+
+	rt := loadedTrust()
+	rt.sigs.val.Error = "one signature failed"
+	raw := formatRecordTrust(rt, defaultTheme)
+	if !strings.Contains(stripANSI(raw), "2 verified signers\n"+indent1+"one signature failed") {
+		t.Errorf("partial failure message missing:\n%s", stripANSI(raw))
+	}
+	if !strings.Contains(raw, defaultTheme.Color6+"one signature failed") {
+		t.Errorf("partial failure message not red: %q", raw)
+	}
+}
+
+func TestFormatScans_Unreadable(t *testing.T) {
+	t.Parallel()
+
+	rt := loadedTrust()
+	rt.scans.val = append(rt.scans.val, dirclient.ScanReport{Unreadable: true})
+	got := plainTrust(rt)
+	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") {
+		t.Errorf("Safe mark not unknown with an unreadable report:\n%s", got)
+	}
+	if !strings.Contains(got, "Scans\n"+indent1+"unknown\n") || !strings.Contains(got, "1 scan report could not be read") {
+		t.Errorf("unreadable report not surfaced:\n%s", got)
+	}
+
+	// An unsafe report that was read still decides the verdict.
+	rt.scans.val = append(rt.scans.val, dirclient.ScanReport{Scanner: scannerMCP, Safe: false}, dirclient.ScanReport{Unreadable: true})
+	got = plainTrust(rt)
+	if !strings.Contains(got, "Scans\n"+indent1+"unsafe\n") || !strings.Contains(got, "2 scan reports could not be read") {
+		t.Errorf("unsafe with unreadable:\n%s", got)
 	}
 }

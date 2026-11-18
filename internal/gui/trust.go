@@ -32,6 +32,7 @@ type recordTrust struct {
 	cid     string
 	summary *dirclient.RecordSummary // set for local records; nil → derive from details
 	header  string                   // network rows: sync error and search-result info, shown under the summary
+	syncErr string                   // network rows: why the sync failed, "" otherwise
 	peer    string                   // peer ID when the details come from that peer, "" otherwise
 	noFetch bool                     // no source to ask: only the summary and header render
 	sigs    section[*dirclient.SignatureStatus]
@@ -204,11 +205,11 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 	}
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
+	if rt.peer != "" {
+		sb.WriteString("  " + t.Color2 + fmt.Sprintf(netStateReportedByPeer, rt.peer) + t.Reset)
+	}
 	if rt.header != "" {
 		sb.WriteString("\n\n" + strings.TrimRight(rt.header, "\n"))
-	}
-	if rt.peer != "" {
-		sb.WriteString("\n\n" + t.Color2 + fmt.Sprintf(netStateReportedByPeer, rt.peer) + t.Reset)
 	}
 	if rt.noFetch {
 		return sb.String()
@@ -263,6 +264,9 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 			noun = "signer"
 		}
 		lines = append(lines, fmt.Sprintf("%s%d verified %s%s", t.Color9, len(s.Signers), noun, t.Reset))
+		if s.Error != "" { // some signature failed beside the verified ones
+			lines = append(lines, t.Color6+s.Error+t.Reset)
+		}
 	case s.Error != "":
 		lines = append(lines, t.Color6+s.Error+t.Reset)
 	case len(s.Signers) == 0:
@@ -285,10 +289,17 @@ func formatScans(reports []dirclient.ScanReport, t Theme) []string {
 		lines = append(lines, t.Color9+"safe"+t.Reset)
 	case dirclient.ScanUnsafe:
 		lines = append(lines, t.Color6+"unsafe"+t.Reset)
+	case dirclient.ScanUnknown:
+		lines = append(lines, muted("unknown", t))
 	default:
 		return []string{muted("not scanned", t)}
 	}
+	unreadable := 0
 	for _, r := range reports {
+		if r.Unreadable {
+			unreadable++
+			continue
+		}
 		verdict := t.Color9 + "safe" + t.Reset
 		if !r.Safe {
 			verdict = t.Color6 + "unsafe" + t.Reset
@@ -308,6 +319,12 @@ func formatScans(reports []dirclient.ScanReport, t Theme) []string {
 			}
 			lines = append(lines, indent1+formatFinding(f))
 		}
+	}
+	switch {
+	case unreadable == 1:
+		lines = append(lines, t.Color6+"1 scan report could not be read"+t.Reset)
+	case unreadable > 1:
+		lines = append(lines, fmt.Sprintf("%s%d scan reports could not be read%s", t.Color6, unreadable, t.Reset))
 	}
 	return lines
 }
@@ -372,10 +389,14 @@ func formatMetadata(info *dirclient.RecordInfo, t Theme) []string {
 	return strings.Split(text, "\n")
 }
 
-// errorText lists the sections whose call failed (not those the server does
-// not support), one "<Section>: <error>" per line.
+// errorText lists why the sync failed, if it did, then the sections whose
+// call failed (not those the server does not support), one
+// "<Section>: <error>" per line.
 func (rt *recordTrust) errorText() string {
 	var lines []string
+	if rt.syncErr != "" {
+		lines = append(lines, rt.syncErr)
+	}
 	add := func(name string, err error) {
 		if err != nil && !dirclient.IsUnsupported(err) {
 			lines = append(lines, name+": "+err.Error())

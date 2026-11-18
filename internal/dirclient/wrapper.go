@@ -66,9 +66,10 @@ type RecordSummary struct {
 type ScanVerdict int
 
 const (
-	ScanNone   ScanVerdict = iota // not scanned, or no scan completed
-	ScanSafe                      // no scanner flagged the record
-	ScanUnsafe                    // at least one scanner flagged it
+	ScanNone    ScanVerdict = iota // not scanned, or no scan completed
+	ScanSafe                       // no scanner flagged the record
+	ScanUnsafe                     // at least one scanner flagged it
+	ScanUnknown                    // no scanner flagged it, but a report could not be read
 )
 
 // scanVerdictFromRPC maps the server's optional safe flag to a ScanVerdict.

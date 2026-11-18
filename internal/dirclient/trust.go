@@ -50,8 +50,10 @@ type SignatureStatus struct {
 // Finding is one issue a scanner reported.
 type Finding struct{ RuleID, Severity, Message, Location string }
 
-// ScanReport is one scanner's verdict on a record.
+// ScanReport is one scanner's verdict on a record. An Unreadable report is a
+// scan-report referrer that did not decode; its other fields are empty.
 type ScanReport struct {
+	Unreadable       bool
 	Scanner, Version string // Scanner: "mcp", "skill" or "unknown"
 	Safe             bool
 	MaxSeverity      string // "none", "info", "low", "medium", "high", "critical", "" if unspecified
@@ -130,7 +132,7 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 }
 
 // ScanReports returns the scan reports attached to a record, in server order.
-// A referrer that does not decode as a scan report is skipped.
+// A referrer that does not decode as a scan report comes back Unreadable.
 func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport, error) {
 	stream, err := s.store.PullReferrer(ctx)
 	if err != nil {
@@ -154,6 +156,7 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport
 		}
 		var r securityv1.ScanReport
 		if r.UnmarshalReferrer(resp.GetReferrer()) != nil {
+			out = append(out, ScanReport{Unreadable: true})
 			continue
 		}
 		out = append(out, scanReportFromRPC(&r))
@@ -182,16 +185,24 @@ func (s *TrustSource) Info(ctx context.Context, cid string) (*RecordInfo, error)
 	return recordInfoFrom(cid, record), nil
 }
 
-// ScanRollup folds scan reports into one verdict: unsafe if any report is,
-// safe if at least one report exists, otherwise not scanned.
+// ScanRollup folds scan reports into one verdict: unsafe if any readable
+// report is, unknown if any report could not be read, safe if at least one
+// report exists, otherwise not scanned.
 func ScanRollup(reports []ScanReport) ScanVerdict {
 	if len(reports) == 0 {
 		return ScanNone
 	}
+	unreadable := false
 	for _, r := range reports {
-		if !r.Safe {
+		switch {
+		case r.Unreadable:
+			unreadable = true
+		case !r.Safe:
 			return ScanUnsafe
 		}
+	}
+	if unreadable {
+		return ScanUnknown
 	}
 	return ScanSafe
 }
