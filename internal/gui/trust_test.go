@@ -4,6 +4,16 @@
 package gui
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,13 +35,35 @@ const (
 	otherCID      = "bafyother"
 )
 
+// testKey is a P-256 public key as the server sends it (PEM) and its
+// expected fingerprint.
+var testKeyPEM, testKeyFP = pemKey(mustECDSA())
+
+func mustECDSA() crypto.PublicKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k.Public()
+}
+
+// pemKey returns pub PEM-encoded and the fingerprint keyFingerprint must give.
+func pemKey(pub crypto.PublicKey) (pemText, fingerprint string) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		panic(err)
+	}
+	sum := sha256.Sum256(der)
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})), "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
+}
+
 // loadedTrust is a recordTrust with every section loaded: one OIDC and one
 // key signer, a safe MCP scan, a verified owner claim and some metadata.
 func loadedTrust() *recordTrust {
 	rt := newRecordTrust(trustCID, nil)
 	rt.sigs = section[*dirclient.SignatureStatus]{val: &dirclient.SignatureStatus{Success: true, Signers: []dirclient.Signer{
 		{Kind: dirclient.SignerOIDC, Issuer: "https://github.com/login/oauth", Subject: "alice@example.com"},
-		{Kind: dirclient.SignerKey, Algorithm: "ecdsa-p256", PublicKey: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE"},
+		{Kind: dirclient.SignerKey, Algorithm: "ecdsa-p256", PublicKey: testKeyPEM},
 	}}}
 	rt.scans = section[[]dirclient.ScanReport]{val: []dirclient.ScanReport{
 		{Scanner: scannerMCP, Version: "0.4.2", Safe: true, MaxSeverity: "info", ScannedAt: "2026-11-01T10:00:00Z"},
@@ -143,13 +175,13 @@ func TestFormatSignatures(t *testing.T) {
 	t.Parallel()
 
 	got := plainTrust(loadedTrust())
-	for _, want := range []string{"2 verified signers", "https://github.com/login/oauth", "alice@example.com", "ecdsa-p256", "MFkwEwYHKoZIzj0C…"} {
+	for _, want := range []string{"2 verified signers", "https://github.com/login/oauth", "alice@example.com", "key   ecdsa-p256  " + testKeyFP + "\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("signatures lack %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "MFkwEwYHKoZIzj0CAQ") {
-		t.Errorf("public key not shortened:\n%s", got)
+	if strings.Contains(got, "BEGIN PUBLIC KEY") || strings.Contains(got, "-----") {
+		t.Errorf("raw PEM shown:\n%s", got)
 	}
 
 	rt := loadedTrust()
@@ -477,5 +509,103 @@ func TestFormatScans_Unreadable(t *testing.T) {
 	got = plainTrust(rt)
 	if !strings.Contains(got, "Scans\n"+indent1+"unsafe\n") || !strings.Contains(got, "2 scan reports could not be read") {
 		t.Errorf("unsafe with unreadable:\n%s", got)
+	}
+}
+
+func TestKeyFingerprint(t *testing.T) {
+	t.Parallel()
+
+	if got := keyFingerprint(testKeyPEM); got != testKeyFP {
+		t.Errorf("fingerprint = %q, want %q", got, testKeyFP)
+	}
+	otherPEM, otherFP := pemKey(mustECDSA())
+	if otherFP == testKeyFP || keyFingerprint(otherPEM) != otherFP {
+		t.Errorf("two P-256 keys: %q vs %q", keyFingerprint(otherPEM), testKeyFP)
+	}
+	// Bare base64 DER, wrapped like a PEM body, gives the same fingerprint.
+	block, _ := pem.Decode([]byte(testKeyPEM))
+	b64 := base64.StdEncoding.EncodeToString(block.Bytes)
+	if got := keyFingerprint(b64[:40] + "\n" + b64[40:]); got != testKeyFP {
+		t.Errorf("bare base64 = %q, want %q", got, testKeyFP)
+	}
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, pub := range map[string]crypto.PublicKey{"rsa": rsaKey.Public(), "ed25519": edPub} {
+		p, fp := pemKey(pub)
+		if got := keyFingerprint(p); got != fp {
+			t.Errorf("%s fingerprint = %q, want %q", name, got, fp)
+		}
+	}
+
+	privPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: block.Bytes}))
+	for _, in := range []string{"", "not a key", "abcd", testKeyPEM[:40], privPEM} {
+		if got := keyFingerprint(in); got != unreadableKey {
+			t.Errorf("keyFingerprint(%q) = %q, want %q", in, got, unreadableKey)
+		}
+	}
+}
+
+// spoof is server text that tries to draw a green "verified" line and add a row.
+const spoof = "\x1b[38;5;46m✓ verified\x1b[0m\nfake"
+
+func TestFormatRecordTrust_SanitizesServerText(t *testing.T) {
+	t.Parallel()
+
+	rt := loadedTrust()
+	rt.sigs.val.Signers[0].Subject = spoof
+	rt.sigs.val.Signers[1].Algorithm = spoof
+	rt.scans.val[0].Version = spoof
+	rt.scans.val[0].Findings = []dirclient.Finding{{RuleID: "R1", Message: spoof, Location: spoof}}
+	rt.ident.val.Owner.Subject = spoof
+	rt.info.val.Annotations = map[string]string{"k" + spoof: spoof}
+	rt.info.val.CreatedAt = spoof
+
+	raw := formatRecordTrust(rt, defaultTheme)
+	if strings.Contains(raw, "\x1b[38;5;46m") {
+		t.Errorf("server escape sequence reached the view: %q", raw)
+	}
+	if strings.Contains(stripANSI(raw), "\nfake") {
+		t.Errorf("server newline added a row:\n%s", stripANSI(raw))
+	}
+
+	rt = loadedTrust()
+	rt.sigs = section[*dirclient.SignatureStatus]{err: errors.New(spoof)}
+	if raw := formatRecordTrust(rt, defaultTheme); strings.Contains(raw, "\x1b[38;5;46m") || strings.Contains(stripANSI(raw), "\nfake") {
+		t.Errorf("section error not sanitized: %q", raw)
+	}
+	if !strings.Contains(rt.errorText(), spoof) {
+		t.Errorf("errorText should stay raw for the clipboard: %q", rt.errorText())
+	}
+
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeer, DirAddr: trustPeerAddr}
+	nrt := networkTrustFromRow(row, netSyncEntry{status: netFailed, err: spoof}, defaultTheme, nil)
+	if strings.Contains(nrt.header, "\x1b[38;5;46m") || strings.Contains(nrt.header, "\nfake") {
+		t.Errorf("sync error not sanitized in header: %q", nrt.header)
+	}
+	if nrt.syncErr != spoof {
+		t.Errorf("syncErr = %q, want raw", nrt.syncErr)
+	}
+}
+
+func TestFormatRecordTrust_SummaryPrefersDetails(t *testing.T) {
+	t.Parallel()
+
+	// The listing said untrusted and unscanned; the fetched details say otherwise.
+	rt := loadedTrust()
+	rt.summary = &dirclient.RecordSummary{Verified: true}
+	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✓ Safe") {
+		t.Errorf("summary ignores fetched details:\n%s", got)
+	}
+	// While loading, the listing's marks stand in.
+	rt = newRecordTrust(trustCID, &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe})
+	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✓ Safe") {
+		t.Errorf("summary while loading:\n%s", got)
 	}
 }

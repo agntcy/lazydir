@@ -80,7 +80,7 @@ var perPanelBindings = map[string]panelBindings{
 			{keyNavigate, hintNavigate, true},
 			{keyEnter, "open preview", true},
 			{"/", "filter by name", true},
-			{"i", "toggle record info", true},
+			{"i", "record trust info", true},
 			{"y", "yank/copy options", true},
 			{keySpace, "select record", true},
 			{"ctrl+a", "select all loaded", false},

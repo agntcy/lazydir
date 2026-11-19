@@ -5,9 +5,14 @@ package gui
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/agntcy/lazydir/internal/dirclient"
 	"github.com/jesseduffield/gocui"
@@ -201,7 +206,17 @@ func formatTrustLine(s trustSummary, t Theme) string {
 func formatRecordTrust(rt *recordTrust, t Theme) string {
 	summary := summaryFromDetails(rt)
 	if rt.summary != nil {
-		summary = summaryFromRecord(rt.summary)
+		// The listing's marks stand in until the fetched details give a verdict.
+		listed := summaryFromRecord(rt.summary)
+		if summary.trusted == triUnknown {
+			summary.trusted = listed.trusted
+		}
+		if summary.verified == triUnknown {
+			summary.verified = listed.verified
+		}
+		if summary.safe == triUnknown {
+			summary.safe = listed.safe
+		}
 	}
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
@@ -232,7 +247,7 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 	case dirclient.IsUnsupported(s.err):
 		lines = []string{muted("not supported by this server", t)}
 	case s.err != nil:
-		lines = []string{t.Color6 + s.err.Error() + t.Reset}
+		lines = []string{t.Color6 + plainText(s.err.Error()) + t.Reset}
 	default:
 		lines = render(s.val, t)
 	}
@@ -243,13 +258,40 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 
 func muted(s string, t Theme) string { return t.Color10 + s + t.Reset }
 
-// shortKey shortens a public key to its first 16 characters.
-func shortKey(k string) string {
-	const n = 16
-	if len(k) <= n {
-		return k
+// plainText replaces every control character (ESC, CSI/OSC introducers, CR,
+// LF, TAB, DEL, C1) with a space, so text from a server or peer cannot add
+// colors, escape sequences or rows to a gocui view.
+func plainText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// unreadableKey stands in for a key signer's key that does not parse.
+const unreadableKey = "unreadable key"
+
+// keyFingerprint identifies a key signer by "SHA256:" plus the unpadded base64
+// SHA-256 of the DER SubjectPublicKeyInfo. The server sends the key
+// PEM-encoded; bare base64 DER is accepted too. The result is one line of
+// ASCII and never echoes the input.
+func keyFingerprint(k string) string {
+	var der []byte
+	if block, _ := pem.Decode([]byte(k)); block != nil {
+		if block.Type != "PUBLIC KEY" {
+			return unreadableKey
+		}
+		der = block.Bytes
+	} else if b, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(k), "")); err == nil {
+		der = b
 	}
-	return k[:n] + "…"
+	if _, err := x509.ParsePKIXPublicKey(der); err != nil {
+		return unreadableKey
+	}
+	sum := sha256.Sum256(der)
+	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
 func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
@@ -265,19 +307,19 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s%d verified %s%s", t.Color9, len(s.Signers), noun, t.Reset))
 		if s.Error != "" { // some signature failed beside the verified ones
-			lines = append(lines, t.Color6+s.Error+t.Reset)
+			lines = append(lines, t.Color6+plainText(s.Error)+t.Reset)
 		}
 	case s.Error != "":
-		lines = append(lines, t.Color6+s.Error+t.Reset)
+		lines = append(lines, t.Color6+plainText(s.Error)+t.Reset)
 	case len(s.Signers) == 0:
 		return []string{muted("no verified signatures", t)}
 	}
 	for _, sg := range s.Signers {
 		if sg.Kind == dirclient.SignerKey {
-			lines = append(lines, fmt.Sprintf("%skey%s   %s  %s", t.Color10, t.Reset, sg.Algorithm, shortKey(sg.PublicKey)))
+			lines = append(lines, fmt.Sprintf("%skey%s   %s  %s", t.Color10, t.Reset, plainText(sg.Algorithm), keyFingerprint(sg.PublicKey)))
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("%soidc%s  %s  %s", t.Color10, t.Reset, sg.Issuer, sg.Subject))
+		lines = append(lines, fmt.Sprintf("%soidc%s  %s  %s", t.Color10, t.Reset, plainText(sg.Issuer), plainText(sg.Subject)))
 	}
 	return lines
 }
@@ -304,12 +346,12 @@ func formatScans(reports []dirclient.ScanReport, t Theme) []string {
 		if !r.Safe {
 			verdict = t.Color6 + "unsafe" + t.Reset
 		}
-		parts := []string{strings.TrimSpace(r.Scanner + " " + r.Version), verdict}
+		parts := []string{strings.TrimSpace(plainText(r.Scanner + " " + r.Version)), verdict}
 		if r.MaxSeverity != "" {
-			parts = append(parts, "max "+r.MaxSeverity)
+			parts = append(parts, "max "+plainText(r.MaxSeverity))
 		}
 		if r.ScannedAt != "" {
-			parts = append(parts, t.Color3+r.ScannedAt+t.Reset)
+			parts = append(parts, t.Color3+plainText(r.ScannedAt)+t.Reset)
 		}
 		lines = append(lines, strings.Join(parts, "  "))
 		for i, f := range r.Findings {
@@ -333,12 +375,12 @@ func formatFinding(f dirclient.Finding) string {
 	var parts []string
 	for _, p := range []string{f.Severity, f.RuleID, f.Message} {
 		if p != "" {
-			parts = append(parts, p)
+			parts = append(parts, plainText(p))
 		}
 	}
 	line := strings.Join(parts, " ")
 	if f.Location != "" {
-		line += " (" + f.Location + ")"
+		line += " (" + plainText(f.Location) + ")"
 	}
 	return line
 }
@@ -362,7 +404,7 @@ func formatIdentity(s *dirclient.IdentityStatus, t Theme) []string {
 		}
 		parts := []string{label + strings.Repeat(" ", max(8-len(label), 0))}
 		if c.Subject != "" {
-			parts = append(parts, c.Subject)
+			parts = append(parts, plainText(c.Subject))
 		}
 		parts = append(parts, state)
 		if !c.VerifiedAt.IsZero() {
@@ -370,7 +412,7 @@ func formatIdentity(s *dirclient.IdentityStatus, t Theme) []string {
 		}
 		lines = append(lines, strings.Join(parts, "  "))
 		if c.Error != "" {
-			lines = append(lines, indent1+t.Color6+c.Error+t.Reset)
+			lines = append(lines, indent1+t.Color6+plainText(c.Error)+t.Reset)
 		}
 	}
 	claim("owner", s.Owner)

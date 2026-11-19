@@ -373,3 +373,27 @@ func TestTrustSource_NoVerifiedSignaturesIsEmpty(t *testing.T) {
 		t.Errorf("Signatures = %+v, %v; want empty status", got, err)
 	}
 }
+
+func TestTrustSource_ScanReportsCapped(t *testing.T) {
+	t.Parallel()
+
+	safe, err := (&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true}).MarshalReferrer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{referrers: func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer {
+		out := make([]*corev1.RecordReferrer, maxScanReports+10)
+		for i := range out {
+			out[i] = safe
+		}
+		return out
+	}}, &fakeIdentity{})
+
+	got, err := src.ScanReports(context.Background(), testCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != maxScanReports {
+		t.Errorf("got %d reports, want %d", len(got), maxScanReports)
+	}
+}

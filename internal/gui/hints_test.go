@@ -58,6 +58,9 @@ func TestHelpPopupLines_Network(t *testing.T) {
 		t.Fatalf("network help missing record trust info:\n%s", net)
 	}
 	local := strings.Join(helpPopupLines(viewRecords, false), "\n")
+	if !strings.Contains(local, "record trust info") {
+		t.Fatalf("local help missing record trust info:\n%s", local)
+	}
 	if strings.Contains(local, "sync record / selection") {
 		t.Fatalf("local help shows network binding:\n%s", local)
 	}

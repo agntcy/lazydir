@@ -246,7 +246,7 @@ func formatRecordInfo(info *dirclient.RecordInfo, t Theme) string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			fmt.Fprintf(&sb, "\n%s%s%s:%s %s", indent1, t.Color1, k, t.Reset, info.Annotations[k])
+			fmt.Fprintf(&sb, "\n%s%s%s:%s %s", indent1, t.Color1, plainText(k), t.Reset, plainText(info.Annotations[k]))
 		}
 	}
 
@@ -254,14 +254,14 @@ func formatRecordInfo(info *dirclient.RecordInfo, t Theme) string {
 		if !first {
 			sb.WriteString("\n")
 		}
-		fmt.Fprintf(&sb, "%sSchema version:%s %s", t.Color4, t.Reset, info.SchemaVersion)
+		fmt.Fprintf(&sb, "%sSchema version:%s %s", t.Color4, t.Reset, plainText(info.SchemaVersion))
 		first = false
 	}
 	if info.CreatedAt != "" {
 		if !first {
 			sb.WriteString("\n")
 		}
-		fmt.Fprintf(&sb, "%sCreated at:%s %s", t.Color3, t.Reset, info.CreatedAt)
+		fmt.Fprintf(&sb, "%sCreated at:%s %s", t.Color3, t.Reset, plainText(info.CreatedAt))
 	}
 
 	return sb.String()

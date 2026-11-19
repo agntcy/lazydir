@@ -309,8 +309,8 @@ func TestTrustBadges(t *testing.T) {
 }
 
 func TestFormatRecordInfo_NoTrustLine(t *testing.T) {
-	// The trust line is rendered separately so it survives a PullInfo error
-	// and stays out of a copied error message.
+	// formatRecordInfo renders metadata only; it never includes a trust line,
+	// which formatRecordTrust renders.
 	got := stripANSI(formatRecordInfo(&dirclient.RecordInfo{CID: "bafy", SchemaVersion: "1.0.0"}, defaultTheme))
 	if got != "Schema version: 1.0.0" {
 		t.Fatalf("info = %q", got)

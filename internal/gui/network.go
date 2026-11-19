@@ -1028,8 +1028,8 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 	}
 	rt.header = networkInfoText(r, t, state)
 	if st.status == netFailed {
-		rt.syncErr = st.err
-		rt.header = t.Color6 + st.err + t.Reset + "\n\n" + rt.header
+		rt.syncErr = st.err // raw: only errorText reads it, for the clipboard
+		rt.header = t.Color6 + plainText(st.err) + t.Reset + "\n\n" + rt.header
 	}
 	switch origin {
 	case originNoAddr:

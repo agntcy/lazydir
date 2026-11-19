@@ -131,8 +131,13 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 	return out, nil
 }
 
-// ScanReports returns the scan reports attached to a record, in server order.
-// A referrer that does not decode as a scan report comes back Unreadable.
+// maxScanReports caps the scan reports read for one record, so a peer cannot
+// make the popup hold an unbounded stream.
+const maxScanReports = 50
+
+// ScanReports returns the scan reports attached to a record, in server order,
+// at most maxScanReports of them. A referrer that does not decode as a scan
+// report comes back Unreadable.
 func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport, error) {
 	stream, err := s.store.PullReferrer(ctx)
 	if err != nil {
@@ -146,7 +151,7 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport
 		return nil, fmt.Errorf("pulling scan reports: %w", err)
 	}
 	var out []ScanReport
-	for {
+	for len(out) < maxScanReports {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			return out, nil
@@ -161,6 +166,7 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport
 		}
 		out = append(out, scanReportFromRPC(&r))
 	}
+	return out, nil
 }
 
 // IdentityStatus returns the last verification of a record's identity and
