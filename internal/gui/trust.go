@@ -4,12 +4,14 @@
 package gui
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,8 +23,14 @@ import (
 // trustFetchTimeout bounds each of the info popup's trust calls.
 const trustFetchTimeout = 10 * time.Second
 
-// maxFindingsPerReport caps the findings listed under one scan report.
+// maxFindingsPerReport bounds the findings listed under one scan report, so a
+// peer cannot make the popup render an unbounded list. The most severe are
+// listed first, so those left out are never worse than those shown.
 const maxFindingsPerReport = 20
+
+// severityRank orders finding severities for listing; "" (unspecified) and
+// unknown names rank lowest.
+var severityRank = map[string]int{"none": 1, "info": 2, "low": 3, "medium": 4, "high": 5, "critical": 6}
 
 // section is one independently loading part of the info popup.
 type section[T any] struct {
@@ -67,7 +75,7 @@ func (app *Gui) startTrustFetch(rt *recordTrust, src *dirclient.TrustSource) {
 			cancel()
 			app.g.Update(func(g *gocui.Gui) error {
 				if apply() {
-					app.renderInfoPopup(g)
+					app.refreshTrustPopup(g)
 				}
 				return nil
 			})
@@ -261,11 +269,13 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 func muted(s string, t Theme) string { return t.Color10 + s + t.Reset }
 
 // plainText replaces every control character (ESC, CSI/OSC introducers, CR,
-// LF, TAB, DEL, C1) with a space, so text from a server or peer cannot add
-// colors, escape sequences or rows to a gocui view.
+// LF, TAB, DEL, C1) and every format character (bidi overrides and isolates,
+// zero-width characters) with a space, so text from a server or peer cannot
+// add colors, escape sequences or rows to a gocui view, or reorder or hide
+// parts of itself.
 func plainText(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
 		}
 		return r
@@ -340,7 +350,7 @@ func formatScans(res dirclient.ScanResult, t Theme) []string {
 		return []string{muted("not scanned", t)}
 	}
 	if !res.Complete {
-		lines = append(lines, fmt.Sprintf("%smore scan reports than the %d shown; verdict incomplete%s", t.Color6, len(reports), t.Reset))
+		lines = append(lines, fmt.Sprintf("%sscan report list incomplete (%d retained)%s", t.Color6, len(reports), t.Reset))
 	}
 	unreadable := 0
 	for _, r := range reports {
@@ -360,9 +370,13 @@ func formatScans(res dirclient.ScanResult, t Theme) []string {
 			parts = append(parts, t.Color3+plainText(r.ScannedAt)+t.Reset)
 		}
 		lines = append(lines, strings.Join(parts, "  "))
-		for i, f := range r.Findings {
+		findings := slices.Clone(r.Findings)
+		slices.SortStableFunc(findings, func(a, b dirclient.Finding) int {
+			return cmp.Compare(severityRank[b.Severity], severityRank[a.Severity])
+		})
+		for i, f := range findings {
 			if i == maxFindingsPerReport {
-				lines = append(lines, indent1+muted(fmt.Sprintf("… %d more", len(r.Findings)-i), t))
+				lines = append(lines, indent1+muted(fmt.Sprintf("… %d more", len(findings)-i), t))
 				break
 			}
 			lines = append(lines, indent1+formatFinding(f))
@@ -455,4 +469,17 @@ func (rt *recordTrust) errorText() string {
 	add("Identity & ownership", rt.ident.err)
 	add("Metadata", rt.info.err)
 	return strings.Join(lines, "\n")
+}
+
+// refreshTrustPopup re-renders the info popup after a trust section lands,
+// keeping the scroll position: sections land one by one while the user may
+// already be reading.
+func (app *Gui) refreshTrustPopup(g *gocui.Gui) {
+	v, err := g.View(viewInfoPopup)
+	if err != nil || !v.Visible {
+		return
+	}
+	x, y := v.Origin()
+	app.renderInfoPopup(g)
+	_ = v.SetOrigin(x, y)
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/agntcy/lazydir/internal/dirclient"
+	"github.com/jesseduffield/gocui"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -29,6 +30,7 @@ import (
 const (
 	trustCID      = "bafytrust"
 	scannerMCP    = "mcp"
+	sevLow        = "low"
 	trustPeer     = "12D3KooWpeer"
 	trustPeerAddr = "trustpeer:8888"
 	syncBoom      = "sync boom"
@@ -215,7 +217,7 @@ func TestFormatScans(t *testing.T) {
 	rt := loadedTrust()
 	rt.scans.val.Reports = append(rt.scans.val.Reports, dirclient.ScanReport{Scanner: "skill", Safe: false, MaxSeverity: "high", Findings: []dirclient.Finding{
 		{RuleID: "R1", Severity: "high", Message: "shell exec", Location: "tool.py:3"},
-		{RuleID: "R2", Severity: "low", Message: "verbose"},
+		{RuleID: "R2", Severity: sevLow, Message: "verbose"},
 	}})
 	got = plainTrust(rt)
 	if !strings.Contains(got, "Scans\n"+indent1+"unsafe\n") {
@@ -236,7 +238,7 @@ func TestFormatScans_CapsFindings(t *testing.T) {
 
 	var findings []dirclient.Finding
 	for i := range 25 {
-		findings = append(findings, dirclient.Finding{RuleID: fmt.Sprintf("R%02d", i), Severity: "low", Message: "m"})
+		findings = append(findings, dirclient.Finding{RuleID: fmt.Sprintf("R%02d", i), Severity: sevLow, Message: "m"})
 	}
 	rt := loadedTrust()
 	rt.scans.val = dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{{Scanner: scannerMCP, Findings: findings}}}
@@ -620,7 +622,7 @@ func TestFormatScans_Incomplete(t *testing.T) {
 	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") {
 		t.Errorf("incomplete result shown as safe:\n%s", got)
 	}
-	if !strings.Contains(got, "Scans\n"+indent1+"unknown\n") || !strings.Contains(got, "more scan reports than the 1 shown") {
+	if !strings.Contains(got, "Scans\n"+indent1+"unknown\n") || !strings.Contains(got, "scan report list incomplete (1 retained)") {
 		t.Errorf("incomplete result not surfaced:\n%s", got)
 	}
 
@@ -685,5 +687,79 @@ func TestNetworkTrustFromRow_PeerLabel(t *testing.T) {
 	rt.peer = spoof
 	if raw := formatRecordTrust(rt, defaultTheme); strings.Contains(raw, "\x1b[38;5;46m") || strings.Contains(stripANSI(raw), "\nfake") {
 		t.Errorf("rt.peer not sanitized: %q", raw)
+	}
+}
+
+func TestFormatScans_MostSevereFirst(t *testing.T) {
+	t.Parallel()
+
+	var findings []dirclient.Finding
+	for i := range 25 {
+		findings = append(findings, dirclient.Finding{RuleID: fmt.Sprintf("R%02d", i), Severity: sevLow, Message: "m"})
+	}
+	findings[20] = dirclient.Finding{RuleID: "CRIT", Severity: "critical", Message: "m"}
+	findings[3] = dirclient.Finding{RuleID: "NOSEV", Message: "m"}
+	rt := loadedTrust()
+	rt.scans.val = dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{{Scanner: scannerMCP, Findings: findings}}}
+	got := plainTrust(rt)
+
+	crit, low := strings.Index(got, "CRIT"), strings.Index(got, "low R00")
+	if crit < 0 || low < 0 || crit > low {
+		t.Errorf("critical finding not listed first:\n%s", got)
+	}
+	if strings.Contains(got, "NOSEV") {
+		t.Errorf("finding with no severity listed ahead of low ones:\n%s", got)
+	}
+	if !strings.Contains(got, "… 5 more") {
+		t.Errorf("no overflow line:\n%s", got)
+	}
+	if rt.scans.val.Reports[0].Findings[20].RuleID != "CRIT" {
+		t.Error("formatScans reordered the report's findings")
+	}
+}
+
+func TestPlainText_FormatCharacters(t *testing.T) {
+	t.Parallel()
+
+	// Bidi overrides and isolates, and zero-width characters, can reorder or
+	// hide parts of a subject the user is asked to trust.
+	for _, r := range []rune{'\u202e', '\u202a', '\u2066', '\u2069', '\u200b', '\u200d', '\ufeff'} {
+		if got := plainText("a" + string(r) + "b"); got != "a b" {
+			t.Errorf("plainText(%U) = %q, want %q", r, got, "a b")
+		}
+	}
+	if got := plainText("ünïcødé ✓"); got != "ünïcødé ✓" {
+		t.Errorf("printable text changed: %q", got)
+	}
+}
+
+func TestRefreshTrustPopup_KeepsScroll(t *testing.T) {
+	t.Parallel()
+
+	g, err := gocui.NewGui(gocui.NewGuiOpts{OutputMode: gocui.OutputTrue, Headless: true, Width: 80, Height: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.Close()
+	v, err := g.SetView(viewInfoPopup, 0, 0, 79, 9, 0)
+	if err != nil && !gocui.IsUnknownView(err) {
+		t.Fatal(err)
+	}
+	v.Visible = true
+
+	rt := loadedTrust()
+	app := &Gui{g: g, theme: defaultTheme}
+	app.state.infoPopupPanel = viewRecords
+	app.state.recordInfoCID = rt.cid
+	app.state.recordTrust = rt
+	app.renderInfoPopup(g)
+	_ = v.SetOrigin(0, 5)
+
+	app.refreshTrustPopup(g)
+	if _, y := v.Origin(); y != 5 {
+		t.Errorf("origin y = %d after a section landed, want 5", y)
+	}
+	if !strings.Contains(stripANSI(v.Buffer()), "Scans") {
+		t.Errorf("popup not re-rendered:\n%s", v.Buffer())
 	}
 }

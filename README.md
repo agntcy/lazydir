@@ -55,7 +55,7 @@ Select the Mode line in Connections and press `c` to switch between browsing thi
 ## Prerequisites
 
 - **Go 1.27.3+**
-- A running [AGNTCY Directory](https://github.com/agntcy/dir) server (local daemon or remote), **`>= v1.9.0`**. lazydir lists records with `ListRecordSummaries` and fills the filter options with `ListFilterValues`; against a server older than v1.8.0 the Records panel shows an error asking for v1.9.0 or newer. The trust badges and the info popup's trust status come from the `trusted`, `verified` and `safe` fields v1.9.0 added to `ListRecordSummaries`; a v1.8.x server still lists records but does not send them, so every record there shows as not trusted, not verified and not scanned.
+- A running [AGNTCY Directory](https://github.com/agntcy/dir) server (local daemon or remote), **`>= v1.9.0`**. lazydir lists records with `ListRecordSummaries` and fills the filter options with `ListFilterValues`; against a server older than v1.8.0 the Records panel shows an error asking for v1.9.0 or newer. The record list's trust badges come from the `trusted`, `verified` and `safe` fields v1.9.0 added to `ListRecordSummaries`; a v1.8.x server still lists records but does not send them, so every row there shows as not trusted, not verified and not scanned. The info popup (`i`) fetches signatures, scan reports and identity status on its own. For a local record it falls back to the listing's marks only when a lookup leaves one unknown: Trusted and Verified in that case, and Safe only while scans load or when the scan lookup fails before any report arrives. Network records have no listing marks.
 
 To start a local daemon for testing:
 
