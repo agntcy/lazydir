@@ -170,8 +170,9 @@ func (f *fakeSign) Verify(_ context.Context, req *signv1.VerifyRequest) (*signv1
 
 type fakeStore struct {
 	storev1.UnimplementedStoreServiceServer
-	referrers func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer
-	record    *corev1.Record
+	referrers    func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer
+	referrersErr error // returned after the referrers are sent
+	record       *corev1.Record
 }
 
 func (f *fakeStore) PullReferrer(s storev1.StoreService_PullReferrerServer) error {
@@ -184,7 +185,7 @@ func (f *fakeStore) PullReferrer(s storev1.StoreService_PullReferrerServer) erro
 			return err
 		}
 	}
-	return nil
+	return f.referrersErr
 }
 
 func (f *fakeStore) Pull(s storev1.StoreService_PullServer) error {
@@ -281,8 +282,9 @@ func TestTrustSource_ScanReports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[0].Scanner != "mcp" || !got[0].Safe || got[1].Scanner != "skill" || got[1].Safe || !got[2].Unreadable {
-		t.Errorf("reports = %+v", got)
+	r := got.Reports
+	if !got.Complete || len(r) != 3 || r[0].Scanner != "mcp" || !r[0].Safe || r[1].Scanner != "skill" || r[1].Safe || !r[2].Unreadable {
+		t.Errorf("result = %+v", got)
 	}
 }
 
@@ -374,26 +376,84 @@ func TestTrustSource_NoVerifiedSignaturesIsEmpty(t *testing.T) {
 	}
 }
 
+// scanSource serves the given scan reports, then ends the stream with err.
+func scanSource(t *testing.T, reports []*securityv1.ScanReport, err error) *TrustSource {
+	t.Helper()
+	refs := make([]*corev1.RecordReferrer, len(reports))
+	for i, r := range reports {
+		ref, mErr := r.MarshalReferrer()
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		refs[i] = ref
+	}
+	return newFakeTrustSource(t, &fakeSign{}, &fakeStore{
+		referrers:    func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer { return refs },
+		referrersErr: err,
+	}, &fakeIdentity{})
+}
+
+// safeScans returns n safe scan reports.
+func safeScans(n int) []*securityv1.ScanReport {
+	out := make([]*securityv1.ScanReport, n)
+	for i := range out {
+		out[i] = &securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true}
+	}
+	return out
+}
+
 func TestTrustSource_ScanReportsCapped(t *testing.T) {
 	t.Parallel()
 
-	safe, err := (&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true}).MarshalReferrer()
-	if err != nil {
-		t.Fatal(err)
+	unsafe := &securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_SKILL}
+	boom := status.Error(codes.Internal, "boom")
+	tests := []struct {
+		name     string
+		reports  []*securityv1.ScanReport
+		err      error
+		wantN    int
+		complete bool
+		verdict  ScanVerdict
+		wantErr  bool
+	}{
+		{"exactly the cap", safeScans(maxScanReports), nil, maxScanReports, true, ScanSafe, false},
+		{"more than the cap", safeScans(maxScanReports + 10), nil, maxScanReports, false, ScanUnknown, false},
+		{"unsafe past the cap", append(safeScans(maxScanReports), unsafe), nil, maxScanReports, false, ScanUnknown, false},
+		{"error past the cap", safeScans(maxScanReports), boom, maxScanReports, false, ScanUnknown, false},
+		{"error before the cap", append(safeScans(2), unsafe), boom, 3, false, ScanUnsafe, true},
 	}
-	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{referrers: func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer {
-		out := make([]*corev1.RecordReferrer, maxScanReports+10)
-		for i := range out {
-			out[i] = safe
-		}
-		return out
-	}}, &fakeIdentity{})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := scanSource(t, tt.reports, tt.err).ScanReports(context.Background(), testCID)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tt.wantErr)
+			}
+			if len(got.Reports) != tt.wantN || got.Complete != tt.complete || got.Verdict() != tt.verdict {
+				t.Errorf("got %d reports, complete %v, verdict %v; want %d, %v, %v",
+					len(got.Reports), got.Complete, got.Verdict(), tt.wantN, tt.complete, tt.verdict)
+			}
+		})
+	}
+}
 
-	got, err := src.ScanReports(context.Background(), testCID)
-	if err != nil {
-		t.Fatal(err)
+func TestScanResultVerdict(t *testing.T) {
+	t.Parallel()
+
+	safe, unsafe := ScanReport{Safe: true}, ScanReport{}
+	tests := []struct {
+		r    ScanResult
+		want ScanVerdict
+	}{
+		{ScanResult{Complete: true}, ScanNone},
+		{ScanResult{Reports: []ScanReport{safe}, Complete: true}, ScanSafe},
+		{ScanResult{Reports: []ScanReport{safe}}, ScanUnknown},
+		{ScanResult{}, ScanUnknown},
+		{ScanResult{Reports: []ScanReport{safe, unsafe}}, ScanUnsafe},
 	}
-	if len(got) != maxScanReports {
-		t.Errorf("got %d reports, want %d", len(got), maxScanReports)
+	for _, tt := range tests {
+		if got := tt.r.Verdict(); got != tt.want {
+			t.Errorf("Verdict(%+v) = %v, want %v", tt.r, got, tt.want)
+		}
 	}
 }

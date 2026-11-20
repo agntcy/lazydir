@@ -135,37 +135,62 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 // make the popup hold an unbounded stream.
 const maxScanReports = 50
 
-// ScanReports returns the scan reports attached to a record, in server order,
-// at most maxScanReports of them. A referrer that does not decode as a scan
-// report comes back Unreadable.
-func (s *TrustSource) ScanReports(ctx context.Context, cid string) ([]ScanReport, error) {
+// ScanResult is the scan reports read for one record, in server order.
+// Complete is set only when the stream ended: false when the record has more
+// than maxScanReports reports, or the stream failed part-way.
+type ScanResult struct {
+	Reports  []ScanReport
+	Complete bool
+}
+
+// Verdict folds the reports into one verdict. An incomplete result is never
+// safe, since a report not read could be unsafe: it is unsafe if a report
+// read is, otherwise unknown.
+func (r ScanResult) Verdict() ScanVerdict {
+	v := ScanRollup(r.Reports)
+	if !r.Complete && v != ScanUnsafe {
+		return ScanUnknown
+	}
+	return v
+}
+
+// ScanReports returns the scan reports attached to a record, at most
+// maxScanReports of them. A referrer that does not decode as a scan report
+// comes back Unreadable. On a stream error the reports read so far come back
+// with the error.
+func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, error) {
+	var out ScanResult
 	stream, err := s.store.PullReferrer(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("pulling scan reports: %w", err)
+		return out, fmt.Errorf("pulling scan reports: %w", err)
 	}
 	typ := corev1.ScanReportReferrerType
 	if err := stream.Send(&storev1.PullReferrerRequest{RecordRef: &corev1.RecordRef{Cid: cid}, ReferrerType: &typ}); err != nil {
-		return nil, fmt.Errorf("pulling scan reports: %w", err)
+		return out, fmt.Errorf("pulling scan reports: %w", err)
 	}
 	if err := stream.CloseSend(); err != nil {
-		return nil, fmt.Errorf("pulling scan reports: %w", err)
+		return out, fmt.Errorf("pulling scan reports: %w", err)
 	}
-	var out []ScanReport
-	for len(out) < maxScanReports {
+	for len(out.Reports) < maxScanReports {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
+			out.Complete = true
 			return out, nil
 		}
 		if err != nil {
-			return nil, fmt.Errorf("pulling scan reports: %w", err)
+			return out, fmt.Errorf("pulling scan reports: %w", err)
 		}
 		var r securityv1.ScanReport
 		if r.UnmarshalReferrer(resp.GetReferrer()) != nil {
-			out = append(out, ScanReport{Unreadable: true})
+			out.Reports = append(out.Reports, ScanReport{Unreadable: true})
 			continue
 		}
-		out = append(out, scanReportFromRPC(&r))
+		out.Reports = append(out.Reports, scanReportFromRPC(&r))
 	}
+	// At the cap: complete only if the stream ends here. Another report, or an
+	// error, means not every report was read.
+	_, err = stream.Recv()
+	out.Complete = errors.Is(err, io.EOF)
 	return out, nil
 }
 

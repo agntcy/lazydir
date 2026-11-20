@@ -1035,10 +1035,14 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 	case originNoAddr:
 		rt.noFetch = true
 	case originPeer:
-		rt.peer = r.PeerID
+		// Always label peer-sourced details, even when the peer gave no ID.
+		rt.peer = strings.TrimSpace(plainText(r.PeerID))
+		if rt.peer == "" {
+			rt.peer = "unknown"
+		}
 		if peerErr != nil {
 			rt.sigs = section[*dirclient.SignatureStatus]{err: peerErr}
-			rt.scans = section[[]dirclient.ScanReport]{err: peerErr}
+			rt.scans = section[dirclient.ScanResult]{err: peerErr}
 			rt.ident = section[*dirclient.IdentityStatus]{err: peerErr}
 			rt.info = section[*dirclient.RecordInfo]{err: peerErr}
 		}

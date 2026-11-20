@@ -304,10 +304,10 @@ func TestDir_TrustDetails(t *testing.T) {
 	} else if err == nil && (sigs.Success || len(sigs.Signers) != 0 || sigs.Error != "") {
 		t.Errorf("unsigned record reported signed: %+v", sigs)
 	}
-	if reports, err := src.ScanReports(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+	if res, err := src.ScanReports(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
 		t.Errorf("ScanReports: %v", err)
-	} else if len(reports) != 0 {
-		t.Errorf("unscanned record has reports: %+v", reports)
+	} else if len(res.Reports) != 0 {
+		t.Errorf("unscanned record has reports: %+v", res.Reports)
 	}
 	if _, err := src.IdentityStatus(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
 		t.Errorf("IdentityStatus: %v", err)

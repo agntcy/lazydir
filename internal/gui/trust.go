@@ -41,7 +41,7 @@ type recordTrust struct {
 	peer    string                   // peer ID when the details come from that peer, "" otherwise
 	noFetch bool                     // no source to ask: only the summary and header render
 	sigs    section[*dirclient.SignatureStatus]
-	scans   section[[]dirclient.ScanReport]
+	scans   section[dirclient.ScanResult]
 	ident   section[*dirclient.IdentityStatus]
 	info    section[*dirclient.RecordInfo]
 }
@@ -51,7 +51,7 @@ func newRecordTrust(cid string, summary *dirclient.RecordSummary) *recordTrust {
 		cid:     cid,
 		summary: summary,
 		sigs:    section[*dirclient.SignatureStatus]{loading: true},
-		scans:   section[[]dirclient.ScanReport]{loading: true},
+		scans:   section[dirclient.ScanResult]{loading: true},
 		ident:   section[*dirclient.IdentityStatus]{loading: true},
 		info:    section[*dirclient.RecordInfo]{loading: true},
 	}
@@ -105,7 +105,7 @@ func (app *Gui) applyTrustSigs(rt *recordTrust, v *dirclient.SignatureStatus, er
 	return applySection(app, rt, &rt.sigs, v, err)
 }
 
-func (app *Gui) applyTrustScans(rt *recordTrust, v []dirclient.ScanReport, err error) bool {
+func (app *Gui) applyTrustScans(rt *recordTrust, v dirclient.ScanResult, err error) bool {
 	return applySection(app, rt, &rt.scans, v, err)
 }
 
@@ -169,7 +169,7 @@ func summaryFromDetails(rt *recordTrust) trustSummary {
 		}
 	}
 	if !rt.scans.loading && rt.scans.err == nil {
-		s.safe = triOfScan(dirclient.ScanRollup(rt.scans.val))
+		s.safe = triOfScan(rt.scans.val.Verdict())
 	}
 	return s
 }
@@ -207,6 +207,8 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 	summary := summaryFromDetails(rt)
 	if rt.summary != nil {
 		// The listing's marks stand in until the fetched details give a verdict.
+		// For Safe that is only while the scans load or when they failed before
+		// any report was read: a fetched unknown or not-scanned result stands.
 		listed := summaryFromRecord(rt.summary)
 		if summary.trusted == triUnknown {
 			summary.trusted = listed.trusted
@@ -214,14 +216,14 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 		if summary.verified == triUnknown {
 			summary.verified = listed.verified
 		}
-		if summary.safe == triUnknown {
+		if summary.safe == triUnknown && (rt.scans.loading || (rt.scans.err != nil && len(rt.scans.val.Reports) == 0)) {
 			summary.safe = listed.safe
 		}
 	}
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
 	if rt.peer != "" {
-		sb.WriteString("  " + t.Color2 + fmt.Sprintf(netStateReportedByPeer, rt.peer) + t.Reset)
+		sb.WriteString("  " + t.Color2 + fmt.Sprintf(netStateReportedByPeer, plainText(rt.peer)) + t.Reset)
 	}
 	if rt.header != "" {
 		sb.WriteString("\n\n" + strings.TrimRight(rt.header, "\n"))
@@ -324,9 +326,10 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 	return lines
 }
 
-func formatScans(reports []dirclient.ScanReport, t Theme) []string {
+func formatScans(res dirclient.ScanResult, t Theme) []string {
+	reports := res.Reports
 	var lines []string
-	switch dirclient.ScanRollup(reports) {
+	switch res.Verdict() {
 	case dirclient.ScanSafe:
 		lines = append(lines, t.Color9+"safe"+t.Reset)
 	case dirclient.ScanUnsafe:
@@ -335,6 +338,9 @@ func formatScans(reports []dirclient.ScanReport, t Theme) []string {
 		lines = append(lines, muted("unknown", t))
 	default:
 		return []string{muted("not scanned", t)}
+	}
+	if !res.Complete {
+		lines = append(lines, fmt.Sprintf("%smore scan reports than the %d shown; verdict incomplete%s", t.Color6, len(reports), t.Reset))
 	}
 	unreadable := 0
 	for _, r := range reports {

@@ -65,9 +65,9 @@ func loadedTrust() *recordTrust {
 		{Kind: dirclient.SignerOIDC, Issuer: "https://github.com/login/oauth", Subject: "alice@example.com"},
 		{Kind: dirclient.SignerKey, Algorithm: "ecdsa-p256", PublicKey: testKeyPEM},
 	}}}
-	rt.scans = section[[]dirclient.ScanReport]{val: []dirclient.ScanReport{
+	rt.scans = section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{
 		{Scanner: scannerMCP, Version: "0.4.2", Safe: true, MaxSeverity: "info", ScannedAt: "2026-11-01T10:00:00Z"},
-	}}
+	}}}
 	rt.ident = section[*dirclient.IdentityStatus]{val: &dirclient.IdentityStatus{
 		Owner: &dirclient.ClaimCheck{Subject: "https://example.com", State: dirclient.ClaimVerified, VerifiedAt: time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)},
 	}}
@@ -90,7 +90,7 @@ func TestSummaryFromDetails(t *testing.T) {
 	rt := loadedTrust()
 	rt.sigs.val.Success = false
 	rt.ident.val.Owner.State = dirclient.ClaimFailed
-	rt.scans.val = nil
+	rt.scans.val = dirclient.ScanResult{Complete: true}
 	if got := summaryFromDetails(rt); got != (trustSummary{triNo, triNo, triUnknown}) {
 		t.Errorf("unverified = %+v, want no/no/unknown", got)
 	}
@@ -213,7 +213,7 @@ func TestFormatScans(t *testing.T) {
 	}
 
 	rt := loadedTrust()
-	rt.scans.val = append(rt.scans.val, dirclient.ScanReport{Scanner: "skill", Safe: false, MaxSeverity: "high", Findings: []dirclient.Finding{
+	rt.scans.val.Reports = append(rt.scans.val.Reports, dirclient.ScanReport{Scanner: "skill", Safe: false, MaxSeverity: "high", Findings: []dirclient.Finding{
 		{RuleID: "R1", Severity: "high", Message: "shell exec", Location: "tool.py:3"},
 		{RuleID: "R2", Severity: "low", Message: "verbose"},
 	}})
@@ -225,7 +225,7 @@ func TestFormatScans(t *testing.T) {
 		t.Errorf("findings missing:\n%s", got)
 	}
 
-	rt.scans.val = nil
+	rt.scans.val = dirclient.ScanResult{Complete: true}
 	if got := plainTrust(rt); !strings.Contains(got, "Scans\n"+indent1+"not scanned\n") {
 		t.Errorf("no reports:\n%s", got)
 	}
@@ -239,7 +239,7 @@ func TestFormatScans_CapsFindings(t *testing.T) {
 		findings = append(findings, dirclient.Finding{RuleID: fmt.Sprintf("R%02d", i), Severity: "low", Message: "m"})
 	}
 	rt := loadedTrust()
-	rt.scans.val = []dirclient.ScanReport{{Scanner: scannerMCP, Findings: findings}}
+	rt.scans.val = dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{{Scanner: scannerMCP, Findings: findings}}}
 	got := plainTrust(rt)
 	if n := strings.Count(got, "low R"); n != maxFindingsPerReport {
 		t.Errorf("%d finding lines, want %d", n, maxFindingsPerReport)
@@ -284,7 +284,7 @@ func TestFormatRecordTrust_SectionError(t *testing.T) {
 	t.Parallel()
 
 	rt := loadedTrust()
-	rt.scans = section[[]dirclient.ScanReport]{err: errors.New("boom")}
+	rt.scans = section[dirclient.ScanResult]{err: errors.New("boom")}
 	got := plainTrust(rt)
 	if !strings.Contains(got, "Scans\n"+indent1+"boom") {
 		t.Errorf("scan error:\n%s", got)
@@ -331,7 +331,7 @@ func TestRecordInfoBody_Trust(t *testing.T) {
 		t.Errorf("body = %q, %v", got, isErr)
 	}
 
-	rt.scans = section[[]dirclient.ScanReport]{err: errors.New("boom")}
+	rt.scans = section[dirclient.ScanResult]{err: errors.New("boom")}
 	if _, isErr := app.recordInfoBody("loading"); !isErr {
 		t.Error("section error not reported")
 	}
@@ -373,7 +373,7 @@ func TestFormatRecordTrust_PeerAllFailed(t *testing.T) {
 	rt.peer = trustPeer
 	fail := errors.New("unauthenticated")
 	rt.sigs = section[*dirclient.SignatureStatus]{err: fail}
-	rt.scans = section[[]dirclient.ScanReport]{err: fail}
+	rt.scans = section[dirclient.ScanResult]{err: fail}
 	rt.ident = section[*dirclient.IdentityStatus]{err: fail}
 	rt.info = section[*dirclient.RecordInfo]{err: fail}
 
@@ -495,7 +495,7 @@ func TestFormatScans_Unreadable(t *testing.T) {
 	t.Parallel()
 
 	rt := loadedTrust()
-	rt.scans.val = append(rt.scans.val, dirclient.ScanReport{Unreadable: true})
+	rt.scans.val.Reports = append(rt.scans.val.Reports, dirclient.ScanReport{Unreadable: true})
 	got := plainTrust(rt)
 	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") {
 		t.Errorf("Safe mark not unknown with an unreadable report:\n%s", got)
@@ -505,7 +505,7 @@ func TestFormatScans_Unreadable(t *testing.T) {
 	}
 
 	// An unsafe report that was read still decides the verdict.
-	rt.scans.val = append(rt.scans.val, dirclient.ScanReport{Scanner: scannerMCP, Safe: false}, dirclient.ScanReport{Unreadable: true})
+	rt.scans.val.Reports = append(rt.scans.val.Reports, dirclient.ScanReport{Scanner: scannerMCP, Safe: false}, dirclient.ScanReport{Unreadable: true})
 	got = plainTrust(rt)
 	if !strings.Contains(got, "Scans\n"+indent1+"unsafe\n") || !strings.Contains(got, "2 scan reports could not be read") {
 		t.Errorf("unsafe with unreadable:\n%s", got)
@@ -561,8 +561,8 @@ func TestFormatRecordTrust_SanitizesServerText(t *testing.T) {
 	rt := loadedTrust()
 	rt.sigs.val.Signers[0].Subject = spoof
 	rt.sigs.val.Signers[1].Algorithm = spoof
-	rt.scans.val[0].Version = spoof
-	rt.scans.val[0].Findings = []dirclient.Finding{{RuleID: "R1", Message: spoof, Location: spoof}}
+	rt.scans.val.Reports[0].Version = spoof
+	rt.scans.val.Reports[0].Findings = []dirclient.Finding{{RuleID: "R1", Message: spoof, Location: spoof}}
 	rt.ident.val.Owner.Subject = spoof
 	rt.info.val.Annotations = map[string]string{"k" + spoof: spoof}
 	rt.info.val.CreatedAt = spoof
@@ -607,5 +607,83 @@ func TestFormatRecordTrust_SummaryPrefersDetails(t *testing.T) {
 	rt = newRecordTrust(trustCID, &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe})
 	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✓ Safe") {
 		t.Errorf("summary while loading:\n%s", got)
+	}
+}
+
+func TestFormatScans_Incomplete(t *testing.T) {
+	t.Parallel()
+
+	// More reports exist than were read: never Safe, and say so.
+	rt := loadedTrust()
+	rt.scans.val.Complete = false
+	got := plainTrust(rt)
+	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") {
+		t.Errorf("incomplete result shown as safe:\n%s", got)
+	}
+	if !strings.Contains(got, "Scans\n"+indent1+"unknown\n") || !strings.Contains(got, "more scan reports than the 1 shown") {
+		t.Errorf("incomplete result not surfaced:\n%s", got)
+	}
+
+	// A listing that said Safe does not cover it.
+	rt.summary = &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe}
+	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") {
+		t.Errorf("listing covers an incomplete result:\n%s", got)
+	}
+}
+
+func TestFormatRecordTrust_ListingSafeFallback(t *testing.T) {
+	t.Parallel()
+
+	listing := &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe}
+	boom := errors.New("boom")
+	unsafe := dirclient.ScanReport{Scanner: scannerMCP}
+	const unknown, listed = "? Safe", "✓ Safe"
+	tests := []struct {
+		name  string
+		scans section[dirclient.ScanResult]
+		want  string
+	}{
+		{"fetched, no reports", section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true}}, unknown},
+		{"fetched, unreadable", section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{{Unreadable: true}}}}, unknown},
+		{"failed before any report", section[dirclient.ScanResult]{err: boom}, listed},
+		{"failed after an unsafe report", section[dirclient.ScanResult]{err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{unsafe}}}, unknown},
+		{"loading", section[dirclient.ScanResult]{loading: true}, listed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rt := loadedTrust()
+			rt.summary = listing
+			rt.scans = tt.scans
+			first, _, _ := strings.Cut(plainTrust(rt), "\n")
+			if !strings.HasSuffix(first, tt.want) {
+				t.Errorf("summary = %q, want it to end with %q", first, tt.want)
+			}
+		})
+	}
+}
+
+func TestNetworkTrustFromRow_PeerLabel(t *testing.T) {
+	t.Parallel()
+
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: spoof, DirAddr: trustPeerAddr}
+	raw := formatRecordTrust(networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil), defaultTheme)
+	first, _, _ := strings.Cut(raw, "\n")
+	if strings.Contains(first, "\x1b[38;5;46m") || !strings.Contains(stripANSI(first), "not verified here") {
+		t.Errorf("peer ID not sanitized on the summary line: %q", first)
+	}
+
+	// A peer row with a blank ID still says where the details came from.
+	row.PeerID = " \t"
+	got := plainTrust(networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil))
+	if !strings.Contains(got, "(reported by peer unknown, not verified here)") {
+		t.Errorf("blank peer ID drops the label:\n%s", got)
+	}
+
+	// The label is sanitized even when rt.peer is set directly.
+	rt := loadedTrust()
+	rt.peer = spoof
+	if raw := formatRecordTrust(rt, defaultTheme); strings.Contains(raw, "\x1b[38;5;46m") || strings.Contains(stripANSI(raw), "\nfake") {
+		t.Errorf("rt.peer not sanitized: %q", raw)
 	}
 }
