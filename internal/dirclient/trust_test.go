@@ -457,3 +457,79 @@ func TestScanResultVerdict(t *testing.T) {
 		}
 	}
 }
+
+// eofStore is a StoreServiceClient whose streams fail Send with io.EOF, as
+// grpc-go does when the server ended the stream first, then send referrers
+// and end with recvErr on Recv.
+type eofStore struct {
+	storev1.StoreServiceClient
+	referrers []*corev1.RecordReferrer
+	recvErr   error
+}
+
+type eofReferrerStream struct {
+	grpc.ClientStream
+	refs []*corev1.RecordReferrer
+	err  error
+}
+
+func (s *eofReferrerStream) Send(*storev1.PullReferrerRequest) error { return io.EOF }
+func (s *eofReferrerStream) CloseSend() error                        { return nil }
+func (s *eofReferrerStream) Recv() (*storev1.PullReferrerResponse, error) {
+	if len(s.refs) == 0 {
+		return nil, s.err
+	}
+	r := s.refs[0]
+	s.refs = s.refs[1:]
+	return &storev1.PullReferrerResponse{Referrer: r}, nil
+}
+
+type eofPullStream struct {
+	grpc.ClientStream
+	err error
+}
+
+func (s *eofPullStream) Send(*corev1.RecordRef) error { return io.EOF }
+func (s *eofPullStream) CloseSend() error             { return nil }
+func (s *eofPullStream) Recv() (*corev1.Record, error) {
+	return nil, s.err
+}
+
+func (f *eofStore) PullReferrer(context.Context, ...grpc.CallOption) (storev1.StoreService_PullReferrerClient, error) {
+	return &eofReferrerStream{refs: f.referrers, err: f.recvErr}, nil
+}
+
+func (f *eofStore) Pull(context.Context, ...grpc.CallOption) (storev1.StoreService_PullClient, error) {
+	return &eofPullStream{err: f.recvErr}, nil
+}
+
+// A server that ends a stream before reading the request makes Send return
+// io.EOF; its status is on Recv and must reach the caller.
+func TestTrustSource_SendEOFKeepsStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	unimplemented := &TrustSource{store: &eofStore{recvErr: status.Error(codes.Unimplemented, "unknown method")}}
+	if _, err := unimplemented.ScanReports(ctx, testCID); !IsUnsupported(err) {
+		t.Errorf("ScanReports err = %v, want unsupported", err)
+	}
+	if _, err := unimplemented.Info(ctx, testCID); !IsUnsupported(err) {
+		t.Errorf("Info err = %v, want unsupported", err)
+	}
+
+	// The request never got through: not a complete empty list.
+	closed := &TrustSource{store: &eofStore{recvErr: io.EOF}}
+	if res, err := closed.ScanReports(ctx, testCID); err == nil || res.Complete {
+		t.Errorf("ScanReports = %+v, %v; want an error and an incomplete result", res, err)
+	}
+
+	// A report arrived, so the server read the request: EOF ends the list.
+	ref, err := safeScans(1)[0].MarshalReferrer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := &TrustSource{store: &eofStore{referrers: []*corev1.RecordReferrer{ref}, recvErr: io.EOF}}
+	if res, err := answered.ScanReports(ctx, testCID); err != nil || !res.Complete || len(res.Reports) != 1 {
+		t.Errorf("ScanReports = %+v, %v; want one report, complete", res, err)
+	}
+}

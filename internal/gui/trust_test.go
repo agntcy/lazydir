@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	securityv1 "github.com/agntcy/dir/api/security/v1"
 	"github.com/agntcy/lazydir/internal/dirclient"
 	"github.com/jesseduffield/gocui"
 	"google.golang.org/grpc/codes"
@@ -761,5 +762,22 @@ func TestRefreshTrustPopup_KeepsScroll(t *testing.T) {
 	}
 	if !strings.Contains(stripANSI(v.Buffer()), "Scans") {
 		t.Errorf("popup not re-rendered:\n%s", v.Buffer())
+	}
+}
+
+// severityRank must rank every severity the API defines, so a new or renamed
+// one cannot sort below "none" and fall past the findings cap.
+func TestSeverityRankCoversAPI(t *testing.T) {
+	t.Parallel()
+
+	for v, name := range securityv1.Severity_name {
+		sev := securityv1.Severity(v)
+		if sev == securityv1.Severity_SEVERITY_UNSPECIFIED {
+			continue // "" ranks lowest by design
+		}
+		short := strings.ToLower(sev.ShortName()) // as dirclient's severityName
+		if severityRank[short] <= 0 {
+			t.Errorf("severityRank has no rank for %q (%s=%d)", short, name, v)
+		}
 	}
 }

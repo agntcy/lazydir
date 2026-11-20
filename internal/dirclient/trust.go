@@ -165,8 +165,10 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 		return out, fmt.Errorf("pulling scan reports: %w", err)
 	}
 	typ := corev1.ScanReportReferrerType
-	if err := stream.Send(&storev1.PullReferrerRequest{RecordRef: &corev1.RecordRef{Cid: cid}, ReferrerType: &typ}); err != nil {
-		return out, fmt.Errorf("pulling scan reports: %w", err)
+	// io.EOF from Send means the server ended the stream; Recv has its status.
+	sendErr := stream.Send(&storev1.PullReferrerRequest{RecordRef: &corev1.RecordRef{Cid: cid}, ReferrerType: &typ})
+	if sendErr != nil && !errors.Is(sendErr, io.EOF) {
+		return out, fmt.Errorf("pulling scan reports: %w", sendErr)
 	}
 	if err := stream.CloseSend(); err != nil {
 		return out, fmt.Errorf("pulling scan reports: %w", err)
@@ -174,6 +176,10 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 	for len(out.Reports) < maxScanReports {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
+			if sendErr != nil && len(out.Reports) == 0 {
+				// The request never got through: not a complete empty list.
+				return out, fmt.Errorf("pulling scan reports: %w", sendErr)
+			}
 			out.Complete = true
 			return out, nil
 		}
@@ -317,7 +323,8 @@ func pullRecord(ctx context.Context, store storev1.StoreServiceClient, cid strin
 	if err != nil {
 		return nil, fmt.Errorf("opening pull stream: %w", err)
 	}
-	if err := stream.Send(&corev1.RecordRef{Cid: cid}); err != nil {
+	// io.EOF from Send means the server ended the stream; Recv has its status.
+	if err := stream.Send(&corev1.RecordRef{Cid: cid}); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
 	}
 	if err := stream.CloseSend(); err != nil {
