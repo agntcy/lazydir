@@ -70,17 +70,20 @@ func TestScanReportFromRPC(t *testing.T) {
 		MaxSeverity:    securityv1.Severity_SEVERITY_HIGH,
 		Findings: []*securityv1.Finding{
 			{RuleId: "R1", Severity: securityv1.Severity_SEVERITY_HIGH, Message: "shell exec", Location: "tool.py:3"},
-			{RuleId: "R2", Severity: securityv1.Severity_SEVERITY_LOW, Message: "verbose"},
+			{RuleId: "R2", Severity: securityv1.Severity_SEVERITY_LOW, Message: "verbose", Category: "logging", Remediation: "drop debug output"},
 		},
 	})
 	if got.Scanner != "mcp" || got.Version != "0.4.2" || got.Safe || got.MaxSeverity != "high" || got.ScannedAt != "2026-11-01T10:00:00Z" {
 		t.Errorf("report = %+v", got)
 	}
-	want := []Finding{{RuleID: "R1", Severity: "high", Message: "shell exec", Location: "tool.py:3"}, {RuleID: "R2", Severity: "low", Message: "verbose"}}
+	want := []Finding{{RuleID: "R1", Severity: "high", Message: "shell exec", Location: "tool.py:3"}, {RuleID: "R2", Severity: "low", Message: "verbose", Category: "logging", Remediation: "drop debug output"}}
 	if fmt.Sprint(got.Findings) != fmt.Sprint(want) {
 		t.Errorf("findings = %+v, want %+v", got.Findings, want)
 	}
 
+	if got := scanReportFromRPC(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_A2A}); got.Scanner != "a2a" {
+		t.Errorf("a2a scanner = %q, want a2a", got.Scanner)
+	}
 	if got := scanReportFromRPC(&securityv1.ScanReport{}); got.MaxSeverity != "" || got.Scanner != "unknown" {
 		t.Errorf("unspecified = %+v, want empty severity and unknown scanner", got)
 	}
@@ -465,6 +468,7 @@ type eofStore struct {
 	storev1.StoreServiceClient
 	referrers []*corev1.RecordReferrer
 	recvErr   error
+	ctxs      []context.Context // the stream contexts, to check they end
 }
 
 type eofReferrerStream struct {
@@ -495,11 +499,13 @@ func (s *eofPullStream) Recv() (*corev1.Record, error) {
 	return nil, s.err
 }
 
-func (f *eofStore) PullReferrer(context.Context, ...grpc.CallOption) (storev1.StoreService_PullReferrerClient, error) {
+func (f *eofStore) PullReferrer(ctx context.Context, _ ...grpc.CallOption) (storev1.StoreService_PullReferrerClient, error) {
+	f.ctxs = append(f.ctxs, ctx)
 	return &eofReferrerStream{refs: f.referrers, err: f.recvErr}, nil
 }
 
-func (f *eofStore) Pull(context.Context, ...grpc.CallOption) (storev1.StoreService_PullClient, error) {
+func (f *eofStore) Pull(ctx context.Context, _ ...grpc.CallOption) (storev1.StoreService_PullClient, error) {
+	f.ctxs = append(f.ctxs, ctx)
 	return &eofPullStream{err: f.recvErr}, nil
 }
 
@@ -531,5 +537,24 @@ func TestTrustSource_SendEOFKeepsStatus(t *testing.T) {
 	answered := &TrustSource{store: &eofStore{referrers: []*corev1.RecordReferrer{ref}, recvErr: io.EOF}}
 	if res, err := answered.ScanReports(ctx, testCID); err != nil || !res.Complete || len(res.Reports) != 1 {
 		t.Errorf("ScanReports = %+v, %v; want one report, complete", res, err)
+	}
+}
+
+// ScanReports and Info stop reading early (at the cap, or after one record),
+// so they must end their streams themselves instead of relying on the caller.
+func TestTrustSource_StreamsEndOnReturn(t *testing.T) {
+	t.Parallel()
+
+	store := &eofStore{recvErr: io.EOF}
+	src := &TrustSource{store: store}
+	_, _ = src.ScanReports(context.Background(), testCID)
+	_, _ = src.Info(context.Background(), testCID)
+	if len(store.ctxs) != 2 {
+		t.Fatalf("streams opened = %d, want 2", len(store.ctxs))
+	}
+	for i, ctx := range store.ctxs {
+		if ctx.Err() == nil {
+			t.Errorf("stream %d context still live after return", i)
+		}
 	}
 }

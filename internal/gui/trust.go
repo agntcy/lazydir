@@ -402,6 +402,12 @@ func formatFinding(f dirclient.Finding) string {
 	if f.Location != "" {
 		line += " (" + plainText(f.Location) + ")"
 	}
+	if f.Category != "" {
+		line += "  Category: " + plainText(f.Category)
+	}
+	if f.Remediation != "" {
+		line += "  Remediation: " + plainText(f.Remediation)
+	}
 	return line
 }
 

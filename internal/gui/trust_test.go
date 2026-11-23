@@ -781,3 +781,16 @@ func TestSeverityRankCoversAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatFinding_CategoryAndRemediation(t *testing.T) {
+	t.Parallel()
+
+	got := formatFinding(dirclient.Finding{RuleID: "R1", Severity: sevLow, Message: "verbose", Location: "a.py:1", Category: "logging", Remediation: "drop debug output"})
+	want := "low R1 verbose (a.py:1)  Category: logging  Remediation: drop debug output"
+	if got != want {
+		t.Errorf("formatFinding = %q, want %q", got, want)
+	}
+	if got := formatFinding(dirclient.Finding{RuleID: "R1", Message: "m"}); strings.Contains(got, "Category") || strings.Contains(got, "Remediation") {
+		t.Errorf("formatFinding without extras = %q", got)
+	}
+}

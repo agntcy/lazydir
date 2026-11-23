@@ -47,14 +47,15 @@ type SignatureStatus struct {
 	Error   string // why verification failed, "" if the server gave no reason
 }
 
-// Finding is one issue a scanner reported.
-type Finding struct{ RuleID, Severity, Message, Location string }
+// Finding is one issue a scanner reported, with the scanner's category and
+// suggested remediation if it gave them.
+type Finding struct{ RuleID, Severity, Message, Location, Category, Remediation string }
 
 // ScanReport is one scanner's verdict on a record. An Unreadable report is a
 // scan-report referrer that did not decode; its other fields are empty.
 type ScanReport struct {
 	Unreadable       bool
-	Scanner, Version string // Scanner: "mcp", "skill" or "unknown"
+	Scanner, Version string // Scanner: "mcp", "skill", "a2a" or "unknown"
 	Safe             bool
 	MaxSeverity      string // "none", "info", "low", "medium", "high", "critical", "" if unspecified
 	ScannedAt        string
@@ -159,6 +160,9 @@ func (r ScanResult) Verdict() ScanVerdict {
 // comes back Unreadable. On a stream error the reports read so far come back
 // with the error.
 func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, error) {
+	// The loop can stop before the stream ends; cancel ends the stream then.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	var out ScanResult
 	stream, err := s.store.PullReferrer(ctx)
 	if err != nil {
@@ -277,13 +281,17 @@ func scanReportFromRPC(r *securityv1.ScanReport) ScanReport {
 		out.Scanner = "mcp"
 	case securityv1.ScannerType_SCANNER_TYPE_SKILL:
 		out.Scanner = "skill"
+	case securityv1.ScannerType_SCANNER_TYPE_A2A:
+		out.Scanner = "a2a"
 	}
 	for _, f := range r.GetFindings() {
 		out.Findings = append(out.Findings, Finding{
-			RuleID:   f.GetRuleId(),
-			Severity: severityName(f.GetSeverity()),
-			Message:  f.GetMessage(),
-			Location: f.GetLocation(),
+			RuleID:      f.GetRuleId(),
+			Severity:    severityName(f.GetSeverity()),
+			Message:     f.GetMessage(),
+			Location:    f.GetLocation(),
+			Category:    f.GetCategory(),
+			Remediation: f.GetRemediation(),
 		})
 	}
 	return out
@@ -319,6 +327,9 @@ func claimCheckFromRPC(c *identityv1.ClaimVerification) *ClaimCheck {
 
 // pullRecord pulls one record by CID over a store client.
 func pullRecord(ctx context.Context, store storev1.StoreServiceClient, cid string) (*corev1.Record, error) {
+	// Only the first message is read; cancel ends the stream after it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	stream, err := store.Pull(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("opening pull stream: %w", err)
