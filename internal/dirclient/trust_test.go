@@ -440,6 +440,68 @@ func TestTrustSource_ScanReportsCapped(t *testing.T) {
 	}
 }
 
+// TestTrustSource_ScanReportsMixedStream covers what Directory's referrer walk
+// sends besides scan reports: other custom referrers, which its type filter lets
+// through, and the empty response it sends when it could not list referrers. A
+// nil entry below is that empty response.
+func TestTrustSource_ScanReportsMixedStream(t *testing.T) {
+	t.Parallel()
+
+	scans := func(n int) []*corev1.RecordReferrer {
+		out := make([]*corev1.RecordReferrer, n)
+		for i, r := range safeScans(n) {
+			ref, err := r.MarshalReferrer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out[i] = ref
+		}
+		return out
+	}
+	// Decodes as a default (unsafe) scan report if its type is not checked.
+	other := &corev1.RecordReferrer{Type: "agntcy.dir.example.v1.Other", Data: &structpb.Struct{}}
+	cat := func(parts ...[]*corev1.RecordReferrer) []*corev1.RecordReferrer {
+		var out []*corev1.RecordReferrer
+		for _, p := range parts {
+			out = append(out, p...)
+		}
+		return out
+	}
+	one := []*corev1.RecordReferrer{other}
+	empty := []*corev1.RecordReferrer{nil}
+	tests := []struct {
+		name     string
+		refs     []*corev1.RecordReferrer
+		wantN    int
+		complete bool
+		verdict  ScanVerdict
+		wantErr  bool
+	}{
+		{"other referrers only", cat(one, one), 0, true, ScanNone, false},
+		{"other referrers around a full list", cat(one, scans(maxScanReports), one), maxScanReports, true, ScanSafe, false},
+		{"a scan report past the cap after another referrer", cat(one, scans(maxScanReports), one, scans(1)), maxScanReports, false, ScanUnknown, false},
+		{"empty response before any report", empty, 0, false, ScanUnknown, true},
+		{"empty response after a report", cat(scans(1), empty), 1, false, ScanUnknown, true},
+		{"empty response at the cap", cat(scans(maxScanReports), empty), maxScanReports, false, ScanUnknown, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{
+				referrers: func(*storev1.PullReferrerRequest) []*corev1.RecordReferrer { return tt.refs },
+			}, &fakeIdentity{})
+			got, err := src.ScanReports(context.Background(), testCID)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, want error %v", err, tt.wantErr)
+			}
+			if len(got.Reports) != tt.wantN || got.Complete != tt.complete || got.Verdict() != tt.verdict {
+				t.Errorf("got %d reports, complete %v, verdict %v; want %d, %v, %v",
+					len(got.Reports), got.Complete, got.Verdict(), tt.wantN, tt.complete, tt.verdict)
+			}
+		})
+	}
+}
+
 func TestScanResultVerdict(t *testing.T) {
 	t.Parallel()
 

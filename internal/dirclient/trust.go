@@ -156,9 +156,10 @@ func (r ScanResult) Verdict() ScanVerdict {
 }
 
 // ScanReports returns the scan reports attached to a record, at most
-// maxScanReports of them. A referrer that does not decode as a scan report
-// comes back Unreadable. On a stream error the reports read so far come back
-// with the error.
+// maxScanReports of them. Referrers of other types are skipped, and a scan
+// report referrer that does not decode comes back Unreadable. On a stream error,
+// or when the server could not list referrers, the reports read so far come
+// back with the error.
 func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, error) {
 	// The loop can stop before the stream ends; cancel ends the stream then.
 	ctx, cancel := context.WithCancel(ctx)
@@ -177,7 +178,11 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 	if err := stream.CloseSend(); err != nil {
 		return out, fmt.Errorf("pulling scan reports: %w", err)
 	}
-	for len(out.Reports) < maxScanReports {
+	// At the cap the list is complete only if the stream ends there. Another
+	// scan report, an error or a listing failure means not every report was
+	// read: the reports come back incomplete, without the error.
+	full := func() bool { return len(out.Reports) == maxScanReports }
+	for {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
 			if sendErr != nil && len(out.Reports) == 0 {
@@ -188,20 +193,33 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 			return out, nil
 		}
 		if err != nil {
+			if full() {
+				return out, nil
+			}
 			return out, fmt.Errorf("pulling scan reports: %w", err)
 		}
+		ref := resp.GetReferrer()
+		if ref == nil {
+			// The server sends an empty response when it could not list referrers.
+			if full() {
+				return out, nil
+			}
+			return out, errors.New("pulling scan reports: server could not list referrers")
+		}
+		// The server's type filter also lets other custom referrers through.
+		if ref.GetType() != typ {
+			continue
+		}
+		if full() {
+			return out, nil
+		}
 		var r securityv1.ScanReport
-		if r.UnmarshalReferrer(resp.GetReferrer()) != nil {
+		if r.UnmarshalReferrer(ref) != nil {
 			out.Reports = append(out.Reports, ScanReport{Unreadable: true})
 			continue
 		}
 		out.Reports = append(out.Reports, scanReportFromRPC(&r))
 	}
-	// At the cap: complete only if the stream ends here. Another report, or an
-	// error, means not every report was read.
-	_, err = stream.Recv()
-	out.Complete = errors.Is(err, io.EOF)
-	return out, nil
 }
 
 // IdentityStatus returns the last verification of a record's identity and

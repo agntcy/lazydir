@@ -101,8 +101,20 @@ func TestSummaryFromDetails(t *testing.T) {
 	rt = loadedTrust()
 	rt.sigs.err = errors.New("boom")
 	rt.ident.val.Owner = nil
-	if got := summaryFromDetails(rt); got.trusted != triUnknown || got.verified != triUnknown {
-		t.Errorf("failed sigs, no owner = %+v, want unknown trusted and verified", got)
+	if got := summaryFromDetails(rt); got.trusted != triUnknown || got.verified != triNo {
+		t.Errorf("failed sigs, no owner = %+v, want unknown trusted, unverified", got)
+	}
+
+	rt = loadedTrust()
+	rt.ident.val.Owner.State = dirclient.ClaimUnknown
+	if got := summaryFromDetails(rt); got.verified != triNo {
+		t.Errorf("owner claim not checked = %+v, want unverified", got)
+	}
+
+	rt = loadedTrust()
+	rt.ident = section[*dirclient.IdentityStatus]{err: errors.New("boom")}
+	if got := summaryFromDetails(rt); got.verified != triUnknown {
+		t.Errorf("failed identity = %+v, want unknown verified", got)
 	}
 }
 
@@ -605,6 +617,13 @@ func TestFormatRecordTrust_SummaryPrefersDetails(t *testing.T) {
 	rt.summary = &dirclient.RecordSummary{Verified: true}
 	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✓ Safe") {
 		t.Errorf("summary ignores fetched details:\n%s", got)
+	}
+	// A loaded identity status without a verified owner wins over the listing.
+	rt = loadedTrust()
+	rt.ident.val = &dirclient.IdentityStatus{}
+	rt.summary = &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe}
+	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✗ Verified   ✓ Safe") || !strings.Contains(got, "no claim verified yet") {
+		t.Errorf("listing Verified kept beside an empty identity status:\n%s", got)
 	}
 	// While loading, the listing's marks stand in.
 	rt = newRecordTrust(trustCID, &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe})

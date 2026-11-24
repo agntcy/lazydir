@@ -168,13 +168,11 @@ func summaryFromDetails(rt *recordTrust) trustSummary {
 	if !rt.sigs.loading && rt.sigs.err == nil && rt.sigs.val != nil {
 		s.trusted = triOf(rt.sigs.val.Success)
 	}
-	if !rt.ident.loading && rt.ident.err == nil && rt.ident.val != nil && rt.ident.val.Owner != nil {
-		switch rt.ident.val.Owner.State {
-		case dirclient.ClaimVerified:
-			s.verified = triYes
-		case dirclient.ClaimFailed:
-			s.verified = triNo
-		}
+	if !rt.ident.loading && rt.ident.err == nil && rt.ident.val != nil {
+		// Like an empty signature result, a loaded status without a verified
+		// owner claim is a verdict, not an unknown the listing can fill in.
+		owner := rt.ident.val.Owner
+		s.verified = triOf(owner != nil && owner.State == dirclient.ClaimVerified)
 	}
 	if !rt.scans.loading && rt.scans.err == nil {
 		s.safe = triOfScan(rt.scans.val.Verdict())
