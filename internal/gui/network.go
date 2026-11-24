@@ -140,6 +140,7 @@ func (app *Gui) switchBrowseMode() {
 
 // toggleBrowseMode switches the browse mode; the Connections mode popup calls it.
 func (app *Gui) toggleBrowseMode(g *gocui.Gui, v *gocui.View) error {
+	app.dismissRecordTrust(g)
 	app.switchBrowseMode()
 	if app.state.browse == browseNetwork {
 		app.startNetworkTaxonomyFetch()
@@ -522,8 +523,10 @@ func (app *Gui) netCursorRow() (dirclient.NetworkResult, bool) {
 // ending with state: whether the record is being fetched, or why it can't be.
 func networkInfoText(r dirclient.NetworkResult, t Theme, state string) string {
 	var sb strings.Builder
+	// Every value comes from the routing search, so from peers: plainText keeps
+	// it from adding colors, escape sequences or rows to the view.
 	field := func(label, value string) {
-		fmt.Fprintf(&sb, "%s%-7s%s  %s\n", t.Color10, label, t.Reset, value)
+		fmt.Fprintf(&sb, "%s%-7s%s  %s\n", t.Color10, label, t.Reset, plainText(value))
 	}
 	field("CID", r.CID)
 	field("Peer", r.PeerID)
@@ -539,7 +542,7 @@ func networkInfoText(r dirclient.NetworkResult, t Theme, state string) string {
 		case dirclient.FilterModule:
 			label, color = "module", t.Color3
 		}
-		fmt.Fprintf(&sb, "  %s%s%s  %s\n", color, label, t.Reset, m.Value)
+		fmt.Fprintf(&sb, "  %s%s%s  %s\n", color, label, t.Reset, plainText(m.Value))
 	}
 	sb.WriteString("\n" + state)
 	return sb.String()

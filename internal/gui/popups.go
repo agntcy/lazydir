@@ -542,3 +542,49 @@ func writeClipboard(text string) error {
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
 }
+
+// dismissRecordTrust drops the open Records trust popup, so a server switch,
+// token refresh, reconnect or browse-mode switch cannot keep the previous
+// source's verdicts up or let in-flight fetches land: a nil recordTrust makes
+// applySection drop them. Focus returns without focusTo, which would start a
+// preview against the client about to close. Must run on the GUI goroutine.
+func (app *Gui) dismissRecordTrust(g *gocui.Gui) {
+	if app.state.recordTrust == nil {
+		return
+	}
+	var ipv *gocui.View
+	if g != nil {
+		ipv, _ = g.View(viewInfoPopup)
+	}
+	if ipv == nil || !ipv.Visible || app.state.infoPopupPanel != viewRecords {
+		app.clearRecordInlineDesc()
+		return
+	}
+	focused := false
+	if cv := g.CurrentView(); cv != nil && cv.Name() == viewInfoPopup {
+		focused = true
+	}
+	target := app.state.popupPrevView
+	if target == "" || target == viewInfoPopup {
+		target = viewRecords
+	}
+	ipv.Visible = false
+	ipv.FrameColor = gocui.ColorDefault
+	ipv.TitleColor = gocui.ColorDefault
+	g.SelFrameColor = app.theme.ActiveBorderColor
+	g.SelFgColor = app.theme.ActiveBorderColor
+	app.clearRecordInlineDesc()
+	app.clearInlineDesc()
+	app.state.infoPopupPanel = ""
+	if !focused {
+		// Do not leave another popup restoring focus to the view just hidden.
+		if app.state.popupPrevView == viewInfoPopup {
+			app.state.popupPrevView = target
+		}
+		return
+	}
+	app.state.popupPrevView = ""
+	_, _ = g.SetCurrentView(target)
+	app.syncHighlight(g, target)
+	app.renderStatus(g)
+}

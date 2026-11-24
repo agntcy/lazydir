@@ -416,6 +416,7 @@ func (app *Gui) connect(cfg dirclient.Config) {
 				c.Close() // the user switched servers during the ping
 				return nil
 			}
+			app.dismissRecordTrust(g)
 			app.stopReconnectLoop()
 			if app.state.client != nil {
 				app.state.client.Close()
@@ -439,6 +440,7 @@ func (app *Gui) connect(cfg dirclient.Config) {
 			c.Close() // the user switched servers meanwhile
 			return nil
 		}
+		app.dismissRecordTrust(g)
 		app.stopReconnectLoop()
 		if app.state.client != nil {
 			app.state.client.Close()
@@ -722,6 +724,7 @@ func (app *Gui) tryOIDCTokenRefresh(
 			c.Close()
 			return nil
 		}
+		app.dismissRecordTrust(g)
 		snap.client.Close()
 		app.closePeers()
 		app.state.client = c

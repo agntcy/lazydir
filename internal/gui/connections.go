@@ -216,6 +216,7 @@ func (app *Gui) serverMenuSelect(g *gocui.Gui, v *gocui.View) error {
 // ── Connection flows ─────────────────────────────────────────────────────────
 
 func (app *Gui) connectToDirectory(g *gocui.Gui, entry config.DirectoryEntry) {
+	app.dismissRecordTrust(g)
 	app.stopReconnectLoop()
 	if app.state.cancelLoad != nil {
 		app.state.cancelLoad()

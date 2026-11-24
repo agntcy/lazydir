@@ -695,6 +695,19 @@ func TestNetworkTrustFromRow_PeerLabel(t *testing.T) {
 		t.Errorf("peer ID not sanitized on the summary line: %q", first)
 	}
 
+	// Every routing field reaches the whole popup sanitized, on a peer row and
+	// on a synced row, which carries no peer label.
+	bodyRow := dirclient.NetworkResult{
+		CID: spoof, PeerID: spoof, DirAddr: trustPeerAddr + spoof + "\u202e",
+		Matched: []dirclient.NetworkQuery{{Category: dirclient.FilterSkill, Value: spoof + "\u2066"}},
+	}
+	for _, st := range []netSyncEntry{{}, {status: netSynced}} {
+		raw := formatRecordTrust(networkTrustFromRow(bodyRow, st, defaultTheme, nil), defaultTheme)
+		if strings.Contains(raw, "\x1b[38;5;46m") || strings.ContainsAny(raw, "\u202e\u2066") || strings.Contains(stripANSI(raw), "\nfake") {
+			t.Errorf("network header not sanitized (status %v): %q", st.status, raw)
+		}
+	}
+
 	// A peer row with a blank ID still says where the details came from.
 	row.PeerID = " \t"
 	got := plainTrust(networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil))
@@ -750,6 +763,94 @@ func TestPlainText_FormatCharacters(t *testing.T) {
 	}
 	if got := plainText("ünïcødé ✓"); got != "ünïcødé ✓" {
 		t.Errorf("printable text changed: %q", got)
+	}
+}
+
+// trustPopupGui returns a headless GUI showing a record trust popup over
+// Records, with Filters and help views to move focus between. gocui keeps one
+// global screen, so tests using it run serially, one GUI each.
+func trustPopupGui(t *testing.T) (*Gui, *gocui.Gui, *recordTrust) {
+	t.Helper()
+	g, err := gocui.NewGui(gocui.NewGuiOpts{OutputMode: gocui.OutputTrue, Headless: true, Width: 80, Height: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(g.Close)
+	for _, name := range []string{viewRecords, viewFilters, viewHelp, viewInfoPopup} {
+		if _, err := g.SetView(name, 0, 0, 79, 19, 0); err != nil && !gocui.IsUnknownView(err) {
+			t.Fatal(err)
+		}
+	}
+	ipv, _ := g.View(viewInfoPopup)
+	ipv.Visible = true
+	rt := loadedTrust()
+	app := &Gui{g: g, theme: defaultTheme}
+	app.state.infoPopupPanel = viewRecords
+	app.state.recordInfoCID = rt.cid
+	app.state.recordTrust = rt
+	return app, g, rt
+}
+
+func TestDismissRecordTrust_FocusedPopup(t *testing.T) {
+	app, g, rt := trustPopupGui(t)
+	app.state.popupPrevView = viewFilters
+	if _, err := g.SetCurrentView(viewInfoPopup); err != nil {
+		t.Fatal(err)
+	}
+	app.dismissRecordTrust(g)
+
+	if ipv, _ := g.View(viewInfoPopup); ipv.Visible {
+		t.Error("trust popup still visible")
+	}
+	if cv := g.CurrentView(); cv == nil || cv.Name() != viewFilters {
+		t.Errorf("focus = %v, want the view the popup was opened from", cv)
+	}
+	// A result queued before the switch lands after it: dropped.
+	if applySection(app, rt, &rt.sigs, &dirclient.SignatureStatus{Success: true}, nil) {
+		t.Error("a queued result still applied after the dismissal")
+	}
+}
+
+func TestDismissRecordTrust_OtherPopupFocused(t *testing.T) {
+	// Help opened over the trust popup returns to it; after a token refresh
+	// dismisses the trust popup, help must return to Records instead.
+	app, g, rt := trustPopupGui(t)
+	app.state.popupPrevView = viewInfoPopup
+	if _, err := g.SetCurrentView(viewHelp); err != nil {
+		t.Fatal(err)
+	}
+	app.dismissRecordTrust(g)
+
+	if cv := g.CurrentView(); cv == nil || cv.Name() != viewHelp {
+		t.Errorf("focus = %v, want help to keep it", cv)
+	}
+	if app.state.popupPrevView != viewRecords {
+		t.Errorf("popupPrevView = %q, want %q", app.state.popupPrevView, viewRecords)
+	}
+	if app.state.recordTrust != nil || applySection(app, rt, &rt.scans, dirclient.ScanResult{Complete: true}, nil) {
+		t.Error("recordTrust kept after the dismissal")
+	}
+}
+
+func TestDismissRecordTrust_KeepsOtherReturnTarget(t *testing.T) {
+	// Another popup's return target stays as it was.
+	app, g, _ := trustPopupGui(t)
+	app.state.popupPrevView = viewFilters
+	_, _ = g.SetCurrentView(viewHelp)
+	app.dismissRecordTrust(g)
+	if app.state.popupPrevView != viewFilters {
+		t.Errorf("popupPrevView = %q, want it untouched", app.state.popupPrevView)
+	}
+}
+
+func TestDismissRecordTrust_LeavesOtherInfoPopups(t *testing.T) {
+	// A Directory error popup is not record trust: it stays.
+	app, g, _ := trustPopupGui(t)
+	app.state.recordTrust = nil
+	app.state.infoPopupPanel = viewDirectory
+	app.dismissRecordTrust(g)
+	if ipv, _ := g.View(viewInfoPopup); !ipv.Visible || app.state.infoPopupPanel != viewDirectory {
+		t.Error("a non-trust info popup was closed")
 	}
 }
 

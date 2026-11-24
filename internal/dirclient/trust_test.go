@@ -333,7 +333,11 @@ func TestTrustSource_Info(t *testing.T) {
 	}
 }
 
-func TestTrustSource_NotFoundIsEmpty(t *testing.T) {
+// TestTrustSource_NotFound covers NotFound from each call. Verify has no
+// verified signatures to report: an empty status. For identity status,
+// Directory answers a known record without claims with an empty success, so
+// NotFound means the record itself is missing: an error, not "no claims".
+func TestTrustSource_NotFound(t *testing.T) {
 	t.Parallel()
 
 	notFound := status.Error(codes.NotFound, "nothing here")
@@ -349,8 +353,8 @@ func TestTrustSource_NotFoundIsEmpty(t *testing.T) {
 		t.Errorf("Signatures = %+v, %v; want empty status, nil error", sigs, err)
 	}
 	ident, err := src.IdentityStatus(context.Background(), testCID)
-	if err != nil || ident == nil || ident.Owner != nil || ident.Identity != nil {
-		t.Errorf("IdentityStatus = %+v, %v; want empty status, nil error", ident, err)
+	if ident != nil || status.Code(err) != codes.NotFound {
+		t.Errorf("IdentityStatus = %+v, %v; want nil status, NotFound error", ident, err)
 	}
 }
 
@@ -469,6 +473,13 @@ func TestTrustSource_ScanReportsMixedStream(t *testing.T) {
 	}
 	one := []*corev1.RecordReferrer{other}
 	empty := []*corev1.RecordReferrer{nil}
+	others := func(n int) []*corev1.RecordReferrer {
+		out := make([]*corev1.RecordReferrer, n)
+		for i := range out {
+			out[i] = other
+		}
+		return out
+	}
 	tests := []struct {
 		name     string
 		refs     []*corev1.RecordReferrer
@@ -483,6 +494,11 @@ func TestTrustSource_ScanReportsMixedStream(t *testing.T) {
 		{"empty response before any report", empty, 0, false, ScanUnknown, true},
 		{"empty response after a report", cat(scans(1), empty), 1, false, ScanUnknown, true},
 		{"empty response at the cap", cat(scans(maxScanReports), empty), maxScanReports, false, ScanUnknown, false},
+		{"exactly the referrer budget", others(maxReferrerMessages), 0, true, ScanNone, false},
+		{"one past the referrer budget", others(maxReferrerMessages + 1), 0, false, ScanUnknown, false},
+		{"a scan report in the last budgeted slot", cat(others(maxReferrerMessages-1), scans(1)), 1, true, ScanSafe, false},
+		{"a scan report past the referrer budget", cat(others(maxReferrerMessages), scans(1)), 0, false, ScanUnknown, false},
+		{"empty response after the referrer budget", cat(others(maxReferrerMessages), empty), 0, false, ScanUnknown, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -599,6 +615,13 @@ func TestTrustSource_SendEOFKeepsStatus(t *testing.T) {
 	answered := &TrustSource{store: &eofStore{referrers: []*corev1.RecordReferrer{ref}, recvErr: io.EOF}}
 	if res, err := answered.ScanReports(ctx, testCID); err != nil || !res.Complete || len(res.Reports) != 1 {
 		t.Errorf("ScanReports = %+v, %v; want one report, complete", res, err)
+	}
+
+	// Only other referrers arrived: the server still read the request.
+	other := &corev1.RecordReferrer{Type: "agntcy.dir.example.v1.Other", Data: &structpb.Struct{}}
+	othersOnly := &TrustSource{store: &eofStore{referrers: []*corev1.RecordReferrer{other}, recvErr: io.EOF}}
+	if res, err := othersOnly.ScanReports(ctx, testCID); err != nil || !res.Complete || len(res.Reports) != 0 {
+		t.Errorf("ScanReports = %+v, %v; want no reports, complete", res, err)
 	}
 }
 

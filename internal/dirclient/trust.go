@@ -132,13 +132,18 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 	return out, nil
 }
 
-// maxScanReports caps the scan reports read for one record, so a peer cannot
-// make the popup hold an unbounded stream.
-const maxScanReports = 50
+// maxScanReports caps the scan reports read for one record, and
+// maxReferrerMessages caps every referrer message read, other types included,
+// so a peer cannot make the popup hold an unbounded stream.
+const (
+	maxScanReports      = 50
+	maxReferrerMessages = 500
+)
 
 // ScanResult is the scan reports read for one record, in server order.
 // Complete is set only when the stream ended: false when the record has more
-// than maxScanReports reports, or the stream failed part-way.
+// than maxScanReports reports, the stream sent more than maxReferrerMessages
+// referrers, or the stream failed part-way.
 type ScanResult struct {
 	Reports  []ScanReport
 	Complete bool
@@ -178,14 +183,16 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 	if err := stream.CloseSend(); err != nil {
 		return out, fmt.Errorf("pulling scan reports: %w", err)
 	}
-	// At the cap the list is complete only if the stream ends there. Another
-	// scan report, an error or a listing failure means not every report was
-	// read: the reports come back incomplete, without the error.
+	// At the scan-report cap the list is complete only if the stream ends there.
+	// Another scan report, an error or a listing failure means not every report
+	// was read: the reports come back incomplete, without the error. Past the
+	// referrer-message budget the list is incomplete too.
 	full := func() bool { return len(out.Reports) == maxScanReports }
+	seen := 0 // referrer messages read, other types included
 	for {
 		resp, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
-			if sendErr != nil && len(out.Reports) == 0 {
+			if sendErr != nil && seen == 0 {
 				// The request never got through: not a complete empty list.
 				return out, fmt.Errorf("pulling scan reports: %w", sendErr)
 			}
@@ -206,6 +213,10 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 			}
 			return out, errors.New("pulling scan reports: server could not list referrers")
 		}
+		seen++
+		if seen > maxReferrerMessages {
+			return out, nil
+		}
 		// The server's type filter also lets other custom referrers through.
 		if ref.GetType() != typ {
 			continue
@@ -223,12 +234,10 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 }
 
 // IdentityStatus returns the last verification of a record's identity and
-// ownership claims. A record the server knows no claims for comes back empty.
+// ownership claims. A record the server knows no claims for comes back empty;
+// NotFound means the server has no such record, and is returned as an error.
 func (s *TrustSource) IdentityStatus(ctx context.Context, cid string) (*IdentityStatus, error) {
 	resp, err := s.identity.GetIdentityStatus(ctx, &identityv1.GetIdentityStatusRequest{Cid: &cid})
-	if status.Code(err) == codes.NotFound {
-		return &IdentityStatus{}, nil
-	}
 	if err != nil {
 		return nil, fmt.Errorf("identity status: %w", err)
 	}
