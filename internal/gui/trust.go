@@ -50,6 +50,7 @@ type recordTrust struct {
 	noFetch bool                     // no source to ask: only the summary and header render
 	cancel  context.CancelFunc       // ends the fetches still running; nil when none started
 	netKey  *netTrustKey             // network rows: the source the details came from; nil for local rows
+	body    string                   // formatRecordTrust's output, cached for layout passes; "" when stale
 	sigs    section[*dirclient.SignatureStatus]
 	scans   section[dirclient.ScanResult]
 	ident   section[*dirclient.IdentityStatus]
@@ -120,6 +121,7 @@ func applySection[T any](app *Gui, rt *recordTrust, s *section[T], v T, err erro
 		return false
 	}
 	*s = section[T]{val: v, err: err}
+	rt.body = ""
 	return true
 }
 
@@ -298,8 +300,12 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 // listedUnsafe is true for a local record the listing marks unsafe.
 func writeScansSection(sb *strings.Builder, s section[dirclient.ScanResult], listedUnsafe bool, t Theme) {
 	render := func(res dirclient.ScanResult, t Theme) []string { return formatScans(res, listedUnsafe, t) }
-	if s.loading || s.err == nil || dirclient.IsUnsupported(s.err) || len(s.val.Reports) == 0 {
+	if s.loading || s.err == nil || len(s.val.Reports) == 0 {
 		writeSection(sb, "Scans", s, render, t)
+		if listedUnsafe && !s.loading && s.err != nil {
+			// No report to show: still say why Safe is ✗.
+			sb.WriteString("\n" + indent1 + t.Color6 + listedUnsafeNote + t.Reset)
+		}
 		return
 	}
 	fmt.Fprintf(sb, "\n\n%sScans%s", t.Color5, t.Reset)
@@ -384,6 +390,9 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 	return lines
 }
 
+// listedUnsafeNote explains an unsafe Safe mark that no fetched report backs.
+const listedUnsafeNote = "The listing reports an unsafe scan."
+
 // formatScans renders the Scans section. When the listing marks the record
 // unsafe (listedUnsafe) and no fetched report is, the overall verdict is the
 // listing's: the server indexes it even when it could not store the report.
@@ -393,11 +402,8 @@ func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string 
 	switch v := res.Verdict(); {
 	case v == dirclient.ScanUnsafe:
 		lines = append(lines, t.Color6+"unsafe"+t.Reset)
-	case listedUnsafe && v == dirclient.ScanUnknown:
-		// The incomplete or unreadable note below says why.
-		lines = append(lines, t.Color6+"unsafe"+t.Reset+"  "+muted("(from listing)", t))
 	case listedUnsafe:
-		lines = append(lines, t.Color6+"unsafe"+t.Reset+"  "+muted("(from listing; no unsafe report returned)", t))
+		lines = append(lines, t.Color6+"unsafe"+t.Reset, t.Color6+listedUnsafeNote+t.Reset)
 		if v == dirclient.ScanNone {
 			return append(lines, muted("no scan reports available", t))
 		}
@@ -410,6 +416,16 @@ func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string 
 	}
 	if !res.Complete {
 		lines = append(lines, fmt.Sprintf("%sscan report list incomplete (%d retained)%s", t.Color6, len(reports), t.Reset))
+	}
+	if res.Dropped > 0 {
+		// The verdict counts the older reports too; say when one decides it.
+		lines = append(lines, muted(fmt.Sprintf("showing the %d newest of %d scan reports", len(reports), len(reports)+res.Dropped), t))
+		if res.DroppedUnsafe {
+			lines = append(lines, t.Color6+"an older report not shown is unsafe"+t.Reset)
+		}
+		if res.DroppedUnreadable {
+			lines = append(lines, muted("an older report not shown could not be read", t))
+		}
 	}
 	unreadable := 0
 	for _, r := range reports {
@@ -530,10 +546,25 @@ func (rt *recordTrust) errorText() string {
 		}
 	}
 	add("Signatures", rt.sigs.err)
-	add("Scans", rt.scans.err)
+	if err := rt.scans.err; err != nil && len(rt.scans.val.Reports) > 0 {
+		// Reports arrived before it: the error shows above them, even Unimplemented.
+		lines = append(lines, "Scans: "+err.Error())
+	} else {
+		add("Scans", err)
+	}
 	add("Identity & ownership", rt.ident.err)
 	add("Metadata", rt.info.err)
 	return strings.Join(lines, "\n")
+}
+
+// rendered is formatRecordTrust(rt, t), built again only after rt changed:
+// layout asks for the popup text on every redraw. Whoever changes rt after
+// it was rendered clears rt.body.
+func (rt *recordTrust) rendered(t Theme) string {
+	if rt.body == "" {
+		rt.body = formatRecordTrust(rt, t)
+	}
+	return rt.body
 }
 
 // refreshTrustPopup re-renders the info popup after a trust section lands,

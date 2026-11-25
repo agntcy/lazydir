@@ -742,7 +742,7 @@ func TestFormatRecordTrust_ListedUnsafeStands(t *testing.T) {
 			}
 			// The Scans section agrees with the summary once it has a result.
 			_, scansPart, _ := strings.Cut(got, "Scans\n")
-			if !scans.loading && !strings.Contains(scansPart, indent1+"unsafe  (from listing") {
+			if !scans.loading && !strings.Contains(scansPart, indent1+"The listing reports an unsafe scan.") {
 				t.Errorf("Scans section does not say unsafe from the listing:\n%s", got)
 			}
 		})
@@ -755,7 +755,7 @@ func TestFormatRecordTrust_ListedUnsafeStands(t *testing.T) {
 		t.Errorf("empty fetch under a listed unsafe verdict:\n%s", got)
 	}
 	rt.scans = section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{safe}}}
-	if got := plainTrust(rt); !strings.Contains(got, "(from listing; no unsafe report returned)") || !strings.Contains(got, scannerMCP+"  safe") {
+	if got := plainTrust(rt); !strings.Contains(got, "unsafe\n"+indent1+"The listing reports an unsafe scan.") || !strings.Contains(got, scannerMCP+"  safe") {
 		t.Errorf("all-safe fetch under a listed unsafe verdict should keep the scanner's own verdict:\n%s", got)
 	}
 }
@@ -1105,5 +1105,125 @@ func TestFormatScans_PartialAfterError(t *testing.T) {
 	}
 	if raw := formatRecordTrust(rt, defaultTheme); !strings.Contains(raw, defaultTheme.Color6+"pulling scan reports") {
 		t.Errorf("stream error not red: %q", raw)
+	}
+}
+
+func TestFormatScans_DroppedReports(t *testing.T) {
+	t.Parallel()
+
+	// UD5: older reports past the cap are not listed, but still decide the verdict.
+	rt := loadedTrust()
+	rt.scans.val.Dropped = 3
+	rt.scans.val.DroppedUnsafe = true
+	got := plainTrust(rt)
+	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✗ Safe") {
+		t.Errorf("Safe mark ignores a dropped unsafe report:\n%s", got)
+	}
+	n := len(rt.scans.val.Reports)
+	for _, want := range []string{fmt.Sprintf("showing the %d newest of %d scan reports", n, n+3), "an older report not shown is unsafe"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Scans lack %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestFormatRecordTrust_ListedUnsafeNote(t *testing.T) {
+	t.Parallel()
+
+	// UD7: a listed unsafe verdict decides Safe whatever the reports or errors,
+	// with a red note; the received reports still show with the error.
+	listing := &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanUnsafe}
+	safe := dirclient.ScanReport{Scanner: scannerMCP, Safe: true}
+	boom := errors.New("boom")
+	for name, scans := range map[string]section[dirclient.ScanResult]{
+		"error after safe reports": {err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{safe}}},
+		"error before any report":  {err: boom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := loadedTrust()
+			rt.summary = listing
+			rt.scans = scans
+			raw := formatRecordTrust(rt, defaultTheme)
+			got := stripANSI(raw)
+			if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✗ Safe") || !strings.Contains(got, "boom") {
+				t.Errorf("want ✗ Safe and the error:\n%s", got)
+			}
+			if !strings.Contains(raw, defaultTheme.Color6+"The listing reports an unsafe scan.") {
+				t.Errorf("red listing note missing: %q", raw)
+			}
+			if len(scans.val.Reports) > 0 && !strings.Contains(got, scannerMCP+"  safe") {
+				t.Errorf("received report not shown:\n%s", got)
+			}
+		})
+	}
+}
+
+func TestDismissStaleRecordTrust_SyncFailureUpdatesInPlace(t *testing.T) {
+	// Same peer, new sync error: the popup stays, with the error, and keeps
+	// the details already fetched.
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: "peer-1", DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	rt := networkTrustFromRow(row, netSyncEntry{status: netSyncing}, defaultTheme, nil)
+	rt.sigs = section[*dirclient.SignatureStatus]{val: &dirclient.SignatureStatus{Success: true}}
+	app.state.recordTrust = rt
+	app.state.net.status = map[string]netSyncEntry{trustCID: {status: netFailed, err: "sync refused"}}
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt {
+		t.Fatal("popup dismissed although its source did not change")
+	}
+	if rt.syncErr != "sync refused" || !strings.Contains(plainTrust(rt), "sync refused") || rt.sigs.val == nil {
+		t.Errorf("sync error not shown in place:\n%s", plainTrust(rt))
+	}
+}
+
+func TestDismissStaleRecordTrust_ListingRefreshed(t *testing.T) {
+	// A refreshed listing that now marks the same record unsafe updates the popup.
+	app, g, rt := trustPopupGui(t)
+	rt.summary = &dirclient.RecordSummary{CID: rt.cid, Trusted: true, Verified: true, Scan: dirclient.ScanSafe}
+	_ = rt.rendered(defaultTheme)
+	app.state.recordDisplayRows = []recordDisplayRow{{record: &dirclient.RecordSummary{CID: rt.cid, Trusted: true, Verified: true, Scan: dirclient.ScanUnsafe}}}
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt || rt.summary.Scan != dirclient.ScanUnsafe {
+		t.Fatal("popup kept the old listing marks")
+	}
+	if got := stripANSI(rt.rendered(defaultTheme)); !strings.Contains(got, "✗ Safe") {
+		t.Errorf("summary not re-rendered after the listing changed:\n%s", got)
+	}
+}
+
+func TestFormatScans_UnsupportedAfterReports(t *testing.T) {
+	t.Parallel()
+
+	// Unimplemented after some reports: show them with the error, and keep the
+	// error for copying; with no report it stays "not supported".
+	unimpl := status.Error(codes.Unimplemented, "pull referrer")
+	rt := loadedTrust()
+	rt.scans = section[dirclient.ScanResult]{err: unimpl, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{{Scanner: scannerMCP}}}}
+	got := plainTrust(rt)
+	if strings.Contains(got, "not supported by this server") || !strings.Contains(got, "pull referrer") || !strings.Contains(got, scannerMCP+"  unsafe") {
+		t.Errorf("reports hidden behind Unimplemented:\n%s", got)
+	}
+	if !strings.Contains(rt.errorText(), "Scans: ") {
+		t.Errorf("error not kept for copying: %q", rt.errorText())
+	}
+	rt.scans = section[dirclient.ScanResult]{err: unimpl}
+	if got := plainTrust(rt); !strings.Contains(got, "not supported by this server") || rt.errorText() != "" {
+		t.Errorf("unsupported without reports:\n%s\nerrorText %q", got, rt.errorText())
+	}
+}
+
+func TestRecordTrustRendered_InvalidatedBySection(t *testing.T) {
+	app := &Gui{}
+	rt := newRecordTrust(trustCID, nil)
+	app.state.recordTrust = rt
+	before := rt.rendered(defaultTheme)
+	if !applySection(app, rt, &rt.sigs, &dirclient.SignatureStatus{Success: true}, nil) {
+		t.Fatal("section not applied")
+	}
+	if after := rt.rendered(defaultTheme); after == before {
+		t.Error("cached body not rebuilt after a section landed")
 	}
 }

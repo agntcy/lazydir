@@ -278,7 +278,7 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 // whether the text holds an error.
 func (app *Gui) recordInfoBody(loading string) (string, bool) {
 	if rt := app.state.recordTrust; rt != nil && rt.cid == app.state.recordInfoCID {
-		return formatRecordTrust(rt, app.theme), rt.errorText() != ""
+		return rt.rendered(app.theme), rt.errorText() != ""
 	}
 	if app.state.recordInfoLoading {
 		return loading, false
@@ -591,14 +591,34 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 	if rt == nil {
 		return
 	}
-	stale := app.cursorRecordCID() != rt.cid
-	if !stale && rt.netKey != nil {
-		// A network row whose sync finished or failed now has another source.
-		r, _ := app.netCursorRow()
-		stale = netTrustKeyOf(r, app.state.net.status[r.CID]) != *rt.netKey
-	}
-	if stale {
+	if app.cursorRecordCID() != rt.cid {
 		app.dismissRecordTrust(g)
+		return
+	}
+	switch {
+	case rt.netKey != nil:
+		r, _ := app.netCursorRow()
+		st := app.state.net.status[r.CID]
+		key := netTrustKeyOf(r, st)
+		if key.origin != rt.netKey.origin || key.addr != rt.netKey.addr || key.peer != rt.netKey.peer {
+			// The sync finished: the details now come from another source.
+			app.dismissRecordTrust(g)
+			return
+		}
+		if key.err != rt.netKey.err {
+			// Same source, new sync error: show it with the details already in.
+			updated := networkTrustFromRow(r, st, app.theme, nil)
+			rt.header, rt.syncErr, rt.netKey = updated.header, updated.syncErr, updated.netKey
+			rt.body = ""
+			app.refreshTrustPopup(g)
+		}
+	case rt.summary != nil && app.state.browse == browseLocal:
+		// A refreshed listing can change the marks of the same record.
+		if cur := app.cursorRecord(); cur != nil && summaryFromRecord(cur) != summaryFromRecord(rt.summary) {
+			rt.summary = cur
+			rt.body = ""
+			app.refreshTrustPopup(g)
+		}
 	}
 }
 

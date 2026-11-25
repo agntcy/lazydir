@@ -457,10 +457,13 @@ func TestTrustSource_ScanReportsCapped(t *testing.T) {
 		verdict  ScanVerdict
 		wantErr  bool
 	}{
+		// UD5: every report read counts toward the verdict, kept or not, and a
+		// stream error is always returned.
 		{"exactly the cap", safeScans(maxScanReports), nil, maxScanReports, true, ScanSafe, false},
-		{"more than the cap", safeScans(maxScanReports + 10), nil, maxScanReports, false, ScanUnknown, false},
-		{"unsafe past the cap", append(safeScans(maxScanReports), unsafe), nil, maxScanReports, false, ScanUnknown, false},
-		{"error past the cap", safeScans(maxScanReports), boom, maxScanReports, false, ScanUnknown, false},
+		{"more than the cap", safeScans(maxScanReports + 10), nil, maxScanReports, true, ScanSafe, false},
+		{"unsafe past the cap", append(safeScans(maxScanReports), unsafe), nil, maxScanReports, true, ScanUnsafe, false},
+		{"error at the cap", safeScans(maxScanReports), boom, maxScanReports, false, ScanUnknown, true},
+		{"error past the cap", safeScans(maxScanReports + 5), boom, maxScanReports, false, ScanUnknown, true},
 		{"error before the cap", append(safeScans(2), unsafe), boom, 3, false, ScanUnsafe, true},
 	}
 	for _, tt := range tests {
@@ -524,10 +527,10 @@ func TestTrustSource_ScanReportsMixedStream(t *testing.T) {
 	}{
 		{"other referrers only", cat(one, one), 0, true, ScanNone, false},
 		{"other referrers around a full list", cat(one, scans(maxScanReports), one), maxScanReports, true, ScanSafe, false},
-		{"a scan report past the cap after another referrer", cat(one, scans(maxScanReports), one, scans(1)), maxScanReports, false, ScanUnknown, false},
+		{"a scan report past the cap after another referrer", cat(one, scans(maxScanReports), one, scans(1)), maxScanReports, true, ScanSafe, false},
 		{"empty response before any report", empty, 0, false, ScanUnknown, true},
 		{"empty response after a report", cat(scans(1), empty), 1, false, ScanUnknown, true},
-		{"empty response at the cap", cat(scans(maxScanReports), empty), maxScanReports, false, ScanUnknown, false},
+		{"empty response at the cap", cat(scans(maxScanReports), empty), maxScanReports, false, ScanUnknown, true},
 		{"exactly the referrer budget", others(maxReferrerMessages), 0, true, ScanNone, false},
 		{"one past the referrer budget", others(maxReferrerMessages + 1), 0, false, ScanUnknown, false},
 		{"a scan report in the last budgeted slot", cat(others(maxReferrerMessages-1), scans(1)), 1, true, ScanSafe, false},
@@ -549,6 +552,33 @@ func TestTrustSource_ScanReportsMixedStream(t *testing.T) {
 					len(got.Reports), got.Complete, got.Verdict(), tt.wantN, tt.complete, tt.verdict)
 			}
 		})
+	}
+}
+
+func TestTrustSource_ScanReportsNewestKept(t *testing.T) {
+	t.Parallel()
+
+	// UD5: the maxScanReports newest by scan time are kept, newest first; an
+	// older unsafe report that is dropped still makes the verdict unsafe.
+	at := func(i int) string { return time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339) }
+	var reports []*securityv1.ScanReport
+	oldUnsafe := &securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_SKILL, ScannedAt: at(0)}
+	reports = append(reports, oldUnsafe)
+	for i := 1; i <= maxScanReports; i++ {
+		reports = append(reports, &securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true, ScannedAt: at(i)})
+	}
+	got, err := scanSource(t, reports, nil).ScanReports(context.Background(), testCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Reports) != maxScanReports || got.Dropped != 1 || !got.DroppedUnsafe || !got.Complete {
+		t.Fatalf("got %d reports, dropped %d (unsafe %v), complete %v", len(got.Reports), got.Dropped, got.DroppedUnsafe, got.Complete)
+	}
+	if got.Reports[0].ScannedAt != at(maxScanReports) || got.Reports[maxScanReports-1].ScannedAt != at(1) {
+		t.Errorf("not newest first: first %s, last %s", got.Reports[0].ScannedAt, got.Reports[maxScanReports-1].ScannedAt)
+	}
+	if got.Verdict() != ScanUnsafe {
+		t.Errorf("verdict = %v, want unsafe from the dropped report", got.Verdict())
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -141,31 +142,67 @@ const (
 	maxReferrerMessages = 500
 )
 
-// ScanResult is the scan reports read for one record, in server order.
-// Complete is set only when the stream ended: false when the record has more
-// than maxScanReports reports, the stream sent more than maxReferrerMessages
-// referrers, or the stream failed part-way.
+// ScanResult is the scan reports read for one record: the maxScanReports
+// newest by ScannedAt, newest first. Dropped counts the older reports read
+// but not kept, and DroppedUnsafe and DroppedUnreadable say whether one of
+// them was unsafe or did not decode, so the verdict still counts them.
+// Complete is set only when the stream ended: false when it sent more than
+// maxReferrerMessages referrers or failed part-way.
 type ScanResult struct {
-	Reports  []ScanReport
-	Complete bool
+	Reports                          []ScanReport
+	Dropped                          int
+	DroppedUnsafe, DroppedUnreadable bool
+	Complete                         bool
 }
 
-// Verdict folds the reports into one verdict. An incomplete result is never
-// safe, since a report not read could be unsafe: it is unsafe if a report
-// read is, otherwise unknown.
+// Verdict folds every report read, kept or dropped, into one verdict. An
+// incomplete result is never safe, since a report not read could be unsafe:
+// it is unsafe if a report read is, otherwise unknown.
 func (r ScanResult) Verdict() ScanVerdict {
 	v := ScanRollup(r.Reports)
-	if !r.Complete && v != ScanUnsafe {
+	switch {
+	case v == ScanUnsafe || r.DroppedUnsafe:
+		return ScanUnsafe
+	case !r.Complete || r.DroppedUnreadable:
 		return ScanUnknown
 	}
 	return v
 }
 
-// ScanReports returns the scan reports attached to a record, at most
-// maxScanReports of them. Referrers of other types are skipped, and a scan
-// report referrer that does not decode comes back Unreadable. On a stream error,
-// or when the server could not list referrers, the reports read so far come
-// back with the error.
+// keepNewest adds rep to r, keeping the maxScanReports newest reports by
+// ScannedAt, newest first. A report without a readable time sorts oldest;
+// reports with equal times keep the order they arrived in.
+func keepNewest(r *ScanResult, rep ScanReport) {
+	r.Reports = append(r.Reports, rep)
+	slices.SortStableFunc(r.Reports, func(a, b ScanReport) int { return scannedAt(b).Compare(scannedAt(a)) })
+	if len(r.Reports) <= maxScanReports {
+		return
+	}
+	old := r.Reports[maxScanReports]
+	r.Reports = r.Reports[:maxScanReports]
+	r.Dropped++
+	switch {
+	case old.Unreadable:
+		r.DroppedUnreadable = true
+	case !old.Safe:
+		r.DroppedUnsafe = true
+	}
+}
+
+func scannedAt(r ScanReport) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, r.ScannedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+// ScanReports returns the scan reports attached to a record: it reads up to
+// maxReferrerMessages referrers and keeps the maxScanReports newest reports
+// (see ScanResult). Referrers of other types are skipped, and a scan report
+// referrer that does not decode comes back Unreadable. On a stream error, or
+// when the server could not list referrers, the reports read so far come back
+// with the error, however many were read.
 func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, error) {
 	// The loop can stop before the stream ends; cancel ends the stream then.
 	ctx, cancel := context.WithCancel(ctx)
@@ -186,11 +223,7 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 			return out, fmt.Errorf("pulling scan reports: %w", err)
 		}
 	}
-	// At the scan-report cap the list is complete only if the stream ends there.
-	// Another scan report, an error or a listing failure means not every report
-	// was read: the reports come back incomplete, without the error. Past the
-	// referrer-message budget the list is incomplete too.
-	full := func() bool { return len(out.Reports) == maxScanReports }
+	// Past the referrer-message budget the list is incomplete, without an error.
 	seen := 0 // referrer messages read, other types included
 	for {
 		resp, err := stream.Recv()
@@ -203,17 +236,11 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 			return out, nil
 		}
 		if err != nil {
-			if full() {
-				return out, nil
-			}
 			return out, fmt.Errorf("pulling scan reports: %w", err)
 		}
 		ref := resp.GetReferrer()
 		if ref == nil {
 			// The server sends an empty response when it could not list referrers.
-			if full() {
-				return out, nil
-			}
 			return out, errors.New("pulling scan reports: server could not list referrers")
 		}
 		seen++
@@ -224,15 +251,12 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 		if ref.GetType() != typ {
 			continue
 		}
-		if full() {
-			return out, nil
-		}
 		var r securityv1.ScanReport
 		if r.UnmarshalReferrer(ref) != nil {
-			out.Reports = append(out.Reports, ScanReport{Unreadable: true})
+			keepNewest(&out, ScanReport{Unreadable: true})
 			continue
 		}
-		out.Reports = append(out.Reports, scanReportFromRPC(&r))
+		keepNewest(&out, scanReportFromRPC(&r))
 	}
 }
 
