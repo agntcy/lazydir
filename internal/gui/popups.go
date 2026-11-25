@@ -47,6 +47,11 @@ func (app *Gui) hidePopup(g *gocui.Gui, name string) {
 		target = viewRecords
 	}
 	_, _ = g.SetCurrentView(target)
+	if ipv, err := g.View(viewInfoPopup); err == nil && target == viewInfoPopup && ipv.Visible {
+		// Back on the info popup: its frame color shows whether it holds an error.
+		g.SelFrameColor = ipv.FrameColor
+		g.SelFgColor = ipv.TitleColor
+	}
 	app.syncHighlight(g, target)
 	app.renderStatus(g)
 }
@@ -159,13 +164,14 @@ func (app *Gui) openInfoPopup(g *gocui.Gui, sourcePanel string) {
 		app.state.popupPrevView = cv.Name()
 	}
 	app.state.infoPopupPanel = sourcePanel
+	app.state.recordTrust.stop()
 	app.state.recordTrust = nil // only the record info toggle sets it
 	ipv.Clear()
 	_ = ipv.SetOrigin(0, 0)
 	ipv.Visible = true
-	app.renderInfoPopup(g)
 	_, _ = g.SetViewOnTop(viewInfoPopup)
 	_, _ = g.SetCurrentView(viewInfoPopup)
+	app.renderInfoPopup(g)
 }
 
 func (app *Gui) closeInfoPopup(g *gocui.Gui, v *gocui.View) error {
@@ -242,8 +248,12 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 		ipv.FrameColor = gocui.ColorGreen
 		ipv.TitleColor = gocui.ColorGreen
 	}
-	g.SelFrameColor = ipv.FrameColor
-	g.SelFgColor = ipv.TitleColor
+	// The focus colors belong to the focused view: a section landing while
+	// another view has focus must not recolor it.
+	if cv := g.CurrentView(); cv != nil && cv.Name() == viewInfoPopup {
+		g.SelFrameColor = ipv.FrameColor
+		g.SelFgColor = ipv.TitleColor
+	}
 }
 
 // recordInfoBody is the Records info popup's text: the open record's trust
@@ -548,6 +558,27 @@ func writeClipboard(text string) error {
 // source's verdicts up or let in-flight fetches land: a nil recordTrust makes
 // applySection drop them. Focus returns without focusTo, which would start a
 // preview against the client about to close. Must run on the GUI goroutine.
+// cursorRecordCID is the CID of the highlighted Records row, "" when none.
+func (app *Gui) cursorRecordCID() string {
+	if app.state.browse == browseNetwork {
+		r, _ := app.netCursorRow()
+		return r.CID
+	}
+	rows := app.state.recordDisplayRows
+	if c := app.state.recordCursor; c >= 0 && c < len(rows) && rows[c].record != nil {
+		return rows[c].record.CID
+	}
+	return ""
+}
+
+// dismissStaleRecordTrust closes the trust popup when the highlighted row is
+// no longer its record: the cursor moved, or the row went away.
+func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
+	if rt := app.state.recordTrust; rt != nil && app.cursorRecordCID() != rt.cid {
+		app.dismissRecordTrust(g)
+	}
+}
+
 func (app *Gui) dismissRecordTrust(g *gocui.Gui) {
 	if app.state.recordTrust == nil {
 		return

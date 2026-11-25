@@ -57,6 +57,10 @@ func TestSignatureStatusFromRPC(t *testing.T) {
 	if got := signatureStatusFromRPC(nil); got == nil || got.Success || len(got.Signers) != 0 {
 		t.Errorf("nil response = %+v, want empty status", got)
 	}
+	// A signer type this client does not know is kept, not dropped.
+	if got := signatureStatusFromRPC(&signv1.VerifyResponse{Success: true, Signers: []*signv1.SignerInfo{{}}}); len(got.Signers) != 1 || got.Signers[0].Kind != SignerUnknown {
+		t.Errorf("unknown signer = %+v, want one SignerUnknown", got)
+	}
 }
 
 func TestScanReportFromRPC(t *testing.T) {
@@ -256,6 +260,36 @@ func TestTrustSource_Signatures(t *testing.T) {
 	}
 	if !got.Success || len(got.Signers) != 1 || got.Signers[0].Subject != "sub" {
 		t.Errorf("status = %+v", got)
+	}
+}
+
+func TestTrustSource_SignaturesNoVerifiedMessage(t *testing.T) {
+	t.Parallel()
+
+	msg := noVerifiedSignatures
+	for _, tc := range []struct {
+		name      string
+		signers   []*signv1.SignerInfo
+		wantError string
+	}{
+		{"no signers: the unsigned-record answer", nil, ""},
+		{"with signers: kept as a failure", []*signv1.SignerInfo{
+			{Type: &signv1.SignerInfo_Oidc{Oidc: &signv1.SignerInfoOIDC{Issuer: "issuer", Subject: "subject"}}},
+		}, noVerifiedSignatures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			src := newFakeTrustSource(t, &fakeSign{verify: func(*signv1.VerifyRequest) (*signv1.VerifyResponse, error) {
+				return &signv1.VerifyResponse{Signers: tc.signers, ErrorMessage: &msg}, nil
+			}}, &fakeStore{}, &fakeIdentity{})
+			got, err := src.Signatures(context.Background(), testCID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Error != tc.wantError {
+				t.Errorf("Error = %q, want %q", got.Error, tc.wantError)
+			}
+		})
 	}
 }
 
@@ -556,7 +590,10 @@ type eofReferrerStream struct {
 }
 
 func (s *eofReferrerStream) Send(*storev1.PullReferrerRequest) error { return io.EOF }
-func (s *eofReferrerStream) CloseSend() error                        { return nil }
+
+// CloseSend fails: after Send returned io.EOF the caller must go straight to Recv.
+func (s *eofReferrerStream) CloseSend() error { return errors.New("CloseSend after io.EOF") }
+
 func (s *eofReferrerStream) Recv() (*storev1.PullReferrerResponse, error) {
 	if len(s.refs) == 0 {
 		return nil, s.err
@@ -572,7 +609,8 @@ type eofPullStream struct {
 }
 
 func (s *eofPullStream) Send(*corev1.RecordRef) error { return io.EOF }
-func (s *eofPullStream) CloseSend() error             { return nil }
+func (s *eofPullStream) CloseSend() error             { return errors.New("CloseSend after io.EOF") }
+
 func (s *eofPullStream) Recv() (*corev1.Record, error) {
 	return nil, s.err
 }

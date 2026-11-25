@@ -550,6 +550,7 @@ func (app *Gui) clearRecordInlineDesc() {
 	app.state.recordInfoText = ""
 	app.state.recordInfoError = false
 	app.state.recordInfoLoading = false
+	app.state.recordTrust.stop()
 	app.state.recordTrust = nil
 }
 

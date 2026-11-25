@@ -981,7 +981,7 @@ func netTrustOrigin(r dirclient.NetworkResult, st netSyncEntry) trustOrigin {
 // the announcing peer otherwise. A failed row also shows its sync error.
 func (app *Gui) netRecordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	r, ok := app.netCursorRow()
-	if !ok {
+	if !ok || r.CID == "" {
 		return nil
 	}
 	if app.state.recordInfoCID == r.CID {

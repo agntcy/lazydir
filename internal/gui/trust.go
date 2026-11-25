@@ -48,6 +48,7 @@ type recordTrust struct {
 	syncErr string                   // network rows: why the sync failed, "" otherwise
 	peer    string                   // peer ID when the details come from that peer, "" otherwise
 	noFetch bool                     // no source to ask: only the summary and header render
+	cancel  context.CancelFunc       // ends the fetches still running; nil when none started
 	sigs    section[*dirclient.SignatureStatus]
 	scans   section[dirclient.ScanResult]
 	ident   section[*dirclient.IdentityStatus]
@@ -67,12 +68,24 @@ func newRecordTrust(cid string, summary *dirclient.RecordSummary) *recordTrust {
 
 // startTrustFetch fetches each section of rt from src concurrently and
 // re-renders the info popup as each one lands.
+// stop cancels the fetches still running for rt.
+func (rt *recordTrust) stop() {
+	if rt != nil && rt.cancel != nil {
+		rt.cancel()
+	}
+}
+
 func (app *Gui) startTrustFetch(rt *recordTrust, src *dirclient.TrustSource) {
+	parent, cancel := context.WithCancel(context.Background())
+	rt.cancel = cancel
 	run := func(fetch func(ctx context.Context) func() bool) {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), trustFetchTimeout)
+			ctx, stop := context.WithTimeout(parent, trustFetchTimeout)
 			apply := fetch(ctx)
-			cancel()
+			stop()
+			if parent.Err() != nil {
+				return // the popup was closed or replaced
+			}
 			app.g.Update(func(g *gocui.Gui) error {
 				if apply() {
 					app.refreshTrustPopup(g)
@@ -225,6 +238,12 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 		if summary.safe == triUnknown && (rt.scans.loading || (rt.scans.err != nil && len(rt.scans.val.Reports) == 0)) {
 			summary.safe = listed.safe
 		}
+		// The server indexes an unsafe verdict even when it could not store
+		// the report, and the referrer budget can end the stream before any
+		// report: a listed unsafe verdict always stands.
+		if listed.safe == triNo {
+			summary.safe = triNo
+		}
 	}
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
@@ -310,26 +329,31 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 	}
 	var lines []string
 	switch {
-	case s.Success:
+	case s.Success: // the count stays, even "0 verified signers"
 		noun := "signers"
 		if len(s.Signers) == 1 {
 			noun = "signer"
 		}
 		lines = append(lines, fmt.Sprintf("%s%d verified %s%s", t.Color9, len(s.Signers), noun, t.Reset))
-		if s.Error != "" { // some signature failed beside the verified ones
-			lines = append(lines, t.Color6+plainText(s.Error)+t.Reset)
-		}
 	case s.Error != "":
 		lines = append(lines, t.Color6+plainText(s.Error)+t.Reset)
 	case len(s.Signers) == 0:
 		return []string{muted("no verified signatures", t)}
+	default:
+		lines = append(lines, t.Color6+"verification failed"+t.Reset)
+	}
+	if s.Success && s.Error != "" { // some signature failed beside the verified ones
+		lines = append(lines, t.Color6+plainText(s.Error)+t.Reset)
 	}
 	for _, sg := range s.Signers {
-		if sg.Kind == dirclient.SignerKey {
+		switch sg.Kind {
+		case dirclient.SignerKey:
 			lines = append(lines, fmt.Sprintf("%skey%s   %s  %s", t.Color10, t.Reset, plainText(sg.Algorithm), keyFingerprint(sg.PublicKey)))
-			continue
+		case dirclient.SignerOIDC:
+			lines = append(lines, fmt.Sprintf("%soidc%s  %s  %s", t.Color10, t.Reset, plainText(sg.Issuer), plainText(sg.Subject)))
+		default:
+			lines = append(lines, muted("unknown signer", t))
 		}
-		lines = append(lines, fmt.Sprintf("%soidc%s  %s  %s", t.Color10, t.Reset, plainText(sg.Issuer), plainText(sg.Subject)))
 	}
 	return lines
 }

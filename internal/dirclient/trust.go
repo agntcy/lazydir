@@ -25,8 +25,9 @@ import (
 type SignerKind int
 
 const (
-	SignerOIDC SignerKind = iota // keyless signature: OIDC issuer and subject
-	SignerKey                    // signature made with a key pair
+	SignerUnknown SignerKind = iota // a signer type this client does not know
+	SignerOIDC                      // keyless signature: OIDC issuer and subject
+	SignerKey                       // signature made with a key pair
 )
 
 // Signer is one signer whose signature on a record verified.
@@ -126,7 +127,7 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 		return nil, fmt.Errorf("verify: %w", err)
 	}
 	out := signatureStatusFromRPC(resp)
-	if !out.Success && out.Error == noVerifiedSignatures {
+	if !out.Success && len(out.Signers) == 0 && out.Error == noVerifiedSignatures {
 		out.Error = "" // the server's answer for a record with no verified signature
 	}
 	return out, nil
@@ -180,8 +181,10 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 	if sendErr != nil && !errors.Is(sendErr, io.EOF) {
 		return out, fmt.Errorf("pulling scan reports: %w", sendErr)
 	}
-	if err := stream.CloseSend(); err != nil {
-		return out, fmt.Errorf("pulling scan reports: %w", err)
+	if sendErr == nil {
+		if err := stream.CloseSend(); err != nil {
+			return out, fmt.Errorf("pulling scan reports: %w", err)
+		}
 	}
 	// At the scan-report cap the list is complete only if the stream ends there.
 	// Another scan report, an error or a listing failure means not every report
@@ -285,11 +288,16 @@ func IsUnsupported(err error) bool {
 func signatureStatusFromRPC(resp *signv1.VerifyResponse) *SignatureStatus {
 	out := &SignatureStatus{Success: resp.GetSuccess(), Error: resp.GetErrorMessage()}
 	for _, si := range resp.GetSigners() {
+		if si == nil {
+			continue
+		}
 		switch {
 		case si.GetOidc() != nil:
 			out.Signers = append(out.Signers, Signer{Kind: SignerOIDC, Issuer: si.GetOidc().GetIssuer(), Subject: si.GetOidc().GetSubject()})
 		case si.GetKey() != nil:
 			out.Signers = append(out.Signers, Signer{Kind: SignerKey, Algorithm: si.GetKey().GetAlgorithm(), PublicKey: si.GetKey().GetPublicKey()})
+		default:
+			out.Signers = append(out.Signers, Signer{Kind: SignerUnknown})
 		}
 	}
 	return out
@@ -362,11 +370,14 @@ func pullRecord(ctx context.Context, store storev1.StoreServiceClient, cid strin
 		return nil, fmt.Errorf("opening pull stream: %w", err)
 	}
 	// io.EOF from Send means the server ended the stream; Recv has its status.
-	if err := stream.Send(&corev1.RecordRef{Cid: cid}); err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
+	sendErr := stream.Send(&corev1.RecordRef{Cid: cid})
+	if sendErr != nil && !errors.Is(sendErr, io.EOF) {
+		return nil, fmt.Errorf("pulling record %s: %w", cid, sendErr)
 	}
-	if err := stream.CloseSend(); err != nil {
-		return nil, fmt.Errorf("pulling record %s: %w", cid, err)
+	if sendErr == nil {
+		if err := stream.CloseSend(); err != nil {
+			return nil, fmt.Errorf("pulling record %s: %w", cid, err)
+		}
 	}
 	record, err := stream.Recv()
 	if err != nil {

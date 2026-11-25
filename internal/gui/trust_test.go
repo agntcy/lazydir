@@ -4,6 +4,7 @@
 package gui
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -506,6 +507,35 @@ func TestFormatSignatures_PartialFailure(t *testing.T) {
 	}
 }
 
+func TestFormatSignatures_OddShapes(t *testing.T) {
+	t.Parallel()
+
+	oidc := dirclient.Signer{Kind: dirclient.SignerOIDC, Issuer: "iss", Subject: "sub"}
+	tests := []struct {
+		name string
+		val  *dirclient.SignatureStatus
+		want string
+	}{
+		// Failed with signers and no message: say so above the signers.
+		{"failed, signers, no message", &dirclient.SignatureStatus{Signers: []dirclient.Signer{oidc}}, "Signatures\n" + indent1 + "verification failed\n" + indent1 + "oidc  iss  sub"},
+		// Verified with an empty list: the server's contradiction stays visible.
+		{"verified, no signers", &dirclient.SignatureStatus{Success: true}, "Signatures\n" + indent1 + "0 verified signers\n"},
+		// A zero Signer is unknown, not a blank OIDC signer.
+		{"zero signer", &dirclient.SignatureStatus{Success: true, Signers: []dirclient.Signer{{}}}, "1 verified signer\n" + indent1 + "unknown signer"},
+		{"unknown signer type", &dirclient.SignatureStatus{Success: true, Signers: []dirclient.Signer{{Kind: dirclient.SignerUnknown}}}, "1 verified signer\n" + indent1 + "unknown signer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rt := loadedTrust()
+			rt.sigs.val = tt.val
+			if got := plainTrust(rt); !strings.Contains(got, tt.want) {
+				t.Errorf("signatures lack %q:\n%s", tt.want, got)
+			}
+		})
+	}
+}
+
 func TestFormatScans_Unreadable(t *testing.T) {
 	t.Parallel()
 
@@ -685,6 +715,33 @@ func TestFormatRecordTrust_ListingSafeFallback(t *testing.T) {
 	}
 }
 
+func TestFormatRecordTrust_ListedUnsafeStands(t *testing.T) {
+	t.Parallel()
+
+	// The server indexes an unsafe verdict even when it could not store the
+	// report, so no fetched scan result turns a listed unsafe record safe or unknown.
+	listing := &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanUnsafe}
+	boom := errors.New("boom")
+	safe := dirclient.ScanReport{Scanner: scannerMCP, Safe: true}
+	for name, scans := range map[string]section[dirclient.ScanResult]{
+		"fetched, no reports":        {val: dirclient.ScanResult{Complete: true}},
+		"fetched, all safe":          {val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{safe}}},
+		"failed after a safe report": {err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{safe}}},
+		"scans loading":              {loading: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := loadedTrust()
+			rt.summary = listing
+			rt.scans = scans
+			first, _, _ := strings.Cut(plainTrust(rt), "\n")
+			if !strings.HasSuffix(first, "✗ Safe") {
+				t.Errorf("summary = %q, want it to end with %q", first, "✗ Safe")
+			}
+		})
+	}
+}
+
 func TestNetworkTrustFromRow_PeerLabel(t *testing.T) {
 	t.Parallel()
 
@@ -854,9 +911,8 @@ func TestDismissRecordTrust_LeavesOtherInfoPopups(t *testing.T) {
 	}
 }
 
+// Runs serially: gocui keeps one global screen.
 func TestRefreshTrustPopup_KeepsScroll(t *testing.T) {
-	t.Parallel()
-
 	g, err := gocui.NewGui(gocui.NewGuiOpts{OutputMode: gocui.OutputTrue, Headless: true, Width: 80, Height: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -912,5 +968,35 @@ func TestFormatFinding_CategoryAndRemediation(t *testing.T) {
 	}
 	if got := formatFinding(dirclient.Finding{RuleID: "R1", Message: "m"}); strings.Contains(got, "Category") || strings.Contains(got, "Remediation") {
 		t.Errorf("formatFinding without extras = %q", got)
+	}
+}
+
+func TestRefreshTrustPopup_KeepsOtherViewsFocusColors(t *testing.T) {
+	// A section landing while help is focused over the popup must not
+	// recolor help's frame.
+	app, g, rt := trustPopupGui(t)
+	if _, err := g.SetCurrentView(viewHelp); err != nil {
+		t.Fatal(err)
+	}
+	g.SelFrameColor = app.theme.ActiveBorderColor
+	g.SelFgColor = app.theme.ActiveBorderColor
+	rt.sigs = section[*dirclient.SignatureStatus]{err: errors.New("boom")}
+	app.refreshTrustPopup(g)
+	if g.SelFrameColor != app.theme.ActiveBorderColor || g.SelFgColor != app.theme.ActiveBorderColor {
+		t.Errorf("focus colors = %v/%v, want the active border color", g.SelFrameColor, g.SelFgColor)
+	}
+	if ipv, _ := g.View(viewInfoPopup); ipv.FrameColor != gocui.ColorRed {
+		t.Errorf("popup frame = %v, want red for the error", ipv.FrameColor)
+	}
+}
+
+func TestDismissRecordTrust_CancelsFetches(t *testing.T) {
+	app, g, rt := trustPopupGui(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.cancel = cancel
+	_, _ = g.SetCurrentView(viewInfoPopup)
+	app.dismissRecordTrust(g)
+	if ctx.Err() == nil {
+		t.Error("fetches still running after the popup was dismissed")
 	}
 }

@@ -169,6 +169,8 @@ func (app *Gui) renderRecordsView(g *gocui.Gui) {
 		return
 	}
 	v.Clear()
+	// The trust popup describes the highlighted record only.
+	defer app.dismissStaleRecordTrust(g)
 	if app.state.browse == browseNetwork {
 		app.renderNetRecordsView(v)
 		return

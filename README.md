@@ -264,7 +264,7 @@ lazydir/
 |------|--------|
 | Record list | `SearchRecords` gRPC call via `github.com/agntcy/dir/client` |
 | Record JSON | `Pull` gRPC call (by CID) |
-| Record info | `Pull` gRPC call (by CID), decoded to extract metadata |
+| Record info (`i`) | `Pull` gRPC call (by CID), decoded to extract metadata, plus the trust calls `Verify` (cached result), `PullReferrer` (scan reports) and `GetIdentityStatus`; listing records and moving the cursor make no trust calls |
 | Skill / Domain / Module descriptions | OASF SDK schema client via `oasf-sdk/pkg/schema` |
 
 ### Technology
