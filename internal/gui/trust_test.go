@@ -1038,7 +1038,7 @@ func TestDismissStaleRecordTrust_CursorMoved(t *testing.T) {
 
 func TestDismissStaleRecordTrust_NetworkSourceChanged(t *testing.T) {
 	app, g, _ := trustPopupGui(t)
-	row := dirclient.NetworkResult{CID: trustCID, PeerID: "peer-1", DirAddr: trustPeerAddr}
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
 	app.state.browse = browseNetwork
 	app.state.net.results = []dirclient.NetworkResult{row}
 	rt := networkTrustFromRow(row, netSyncEntry{status: netSyncing}, defaultTheme, nil)
@@ -1163,7 +1163,7 @@ func TestDismissStaleRecordTrust_SyncFailureUpdatesInPlace(t *testing.T) {
 	// Same peer, new sync error: the popup stays, with the error, and keeps
 	// the details already fetched.
 	app, g, _ := trustPopupGui(t)
-	row := dirclient.NetworkResult{CID: trustCID, PeerID: "peer-1", DirAddr: trustPeerAddr}
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
 	app.state.browse = browseNetwork
 	app.state.net.results = []dirclient.NetworkResult{row}
 	rt := networkTrustFromRow(row, netSyncEntry{status: netSyncing}, defaultTheme, nil)
@@ -1227,3 +1227,64 @@ func TestRecordTrustRendered_InvalidatedBySection(t *testing.T) {
 		t.Error("cached body not rebuilt after a section landed")
 	}
 }
+
+func TestFormatRecordTrust_ListedUnsafeNoteWithUnsafeReports(t *testing.T) {
+	t.Parallel()
+
+	// D48: the listing note also shows when fetched reports are unsafe too.
+	listing := &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanUnsafe}
+	safe := dirclient.ScanReport{Scanner: scannerMCP, Safe: true}
+	for name, val := range map[string]dirclient.ScanResult{
+		"kept unsafe report":    {Complete: true, Reports: []dirclient.ScanReport{{Scanner: scannerMCP}}},
+		"dropped unsafe report": {Complete: true, Reports: []dirclient.ScanReport{safe}, Dropped: 1, DroppedUnsafe: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := loadedTrust()
+			rt.summary = listing
+			rt.scans = section[dirclient.ScanResult]{val: val}
+			if raw := formatRecordTrust(rt, defaultTheme); !strings.Contains(raw, defaultTheme.Color6+"The listing reports an unsafe scan.") {
+				t.Errorf("listing note missing:\n%s", stripANSI(raw))
+			}
+		})
+	}
+}
+
+func TestFormatScans_DroppedUnreadableAndIncomplete(t *testing.T) {
+	t.Parallel()
+
+	rt := loadedTrust()
+	rt.scans.val.Dropped = 1
+	rt.scans.val.DroppedUnreadable = true
+	raw := formatRecordTrust(rt, defaultTheme)
+	got := stripANSI(raw)
+	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") || !strings.Contains(raw, defaultTheme.Color6+"a report not shown could not be read") {
+		t.Errorf("dropped unreadable report not reflected:\n%s", got)
+	}
+	// An incomplete list counts only the reports read.
+	rt.scans.val.Complete = false
+	rt.body = ""
+	if got := plainTrust(rt); !strings.Contains(got, "scan reports read") {
+		t.Errorf("incomplete count reads as a total:\n%s", got)
+	}
+}
+
+func TestDismissStaleRecordTrust_SearchMatchesChanged(t *testing.T) {
+	// The same row back from a new search with other matches refreshes the header.
+	app, g, _ := trustPopupGui(t)
+	two := []dirclient.NetworkQuery{{Category: dirclient.FilterSkill, Value: "alpha"}, {Category: dirclient.FilterSkill, Value: "beta"}}
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr, Matched: two}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	rt := networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil)
+	app.state.recordTrust = rt
+	row.Matched = two[:1]
+	app.state.net.results = []dirclient.NetworkResult{row}
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt || strings.Contains(plainTrust(rt), "beta") {
+		t.Errorf("header kept the old matches:\n%s", plainTrust(rt))
+	}
+}
+
+// trustPeerID is the announcing peer of the network rows in these tests.
+const trustPeerID = "peer-1"

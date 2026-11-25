@@ -1043,6 +1043,7 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 	rt := newRecordTrust(r.CID, nil)
 	key := netTrustKeyOf(r, st)
 	rt.netKey = &key
+	rt.matched = r.Matched
 	state := ""
 	if origin == originNoAddr {
 		state = netStateNoAddress

@@ -582,6 +582,21 @@ func TestTrustSource_ScanReportsNewestKept(t *testing.T) {
 	}
 }
 
+func TestKeepNewest_UnreadableSortsOldest(t *testing.T) {
+	t.Parallel()
+
+	// An unreadable report has no scan time: it is the one dropped past the cap,
+	// and it is not mistaken for an unsafe one.
+	var r ScanResult
+	keepNewest(&r, ScanReport{Unreadable: true})
+	for i := range maxScanReports {
+		keepNewest(&r, ScanReport{Safe: true, ScannedAt: time.Date(2026, 1, 1, 0, 0, i, 0, time.UTC).Format(time.RFC3339)})
+	}
+	if r.Dropped != 1 || !r.DroppedUnreadable || r.DroppedUnsafe {
+		t.Errorf("dropped %d, unreadable %v, unsafe %v; want 1, true, false", r.Dropped, r.DroppedUnreadable, r.DroppedUnsafe)
+	}
+}
+
 func TestScanResultVerdict(t *testing.T) {
 	t.Parallel()
 
@@ -595,6 +610,10 @@ func TestScanResultVerdict(t *testing.T) {
 		{ScanResult{Reports: []ScanReport{safe}}, ScanUnknown},
 		{ScanResult{}, ScanUnknown},
 		{ScanResult{Reports: []ScanReport{safe, unsafe}}, ScanUnsafe},
+		// Reports read but not kept still count (UD5).
+		{ScanResult{Reports: []ScanReport{safe}, Dropped: 1, DroppedUnsafe: true, Complete: true}, ScanUnsafe},
+		{ScanResult{Reports: []ScanReport{safe}, Dropped: 1, DroppedUnreadable: true, Complete: true}, ScanUnknown},
+		{ScanResult{Reports: []ScanReport{safe}, Dropped: 2, DroppedUnsafe: true, DroppedUnreadable: true, Complete: true}, ScanUnsafe},
 	}
 	for _, tt := range tests {
 		if got := tt.r.Verdict(); got != tt.want {

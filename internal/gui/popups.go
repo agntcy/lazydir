@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/agntcy/lazydir/internal/dirclient"
@@ -605,10 +606,11 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 			app.dismissRecordTrust(g)
 			return
 		}
-		if key.err != rt.netKey.err {
-			// Same source, new sync error: show it with the details already in.
+		if key.err != rt.netKey.err || !slices.Equal(rt.matched, r.Matched) {
+			// Same source, new sync error or search matches: show them with
+			// the details already in.
 			updated := networkTrustFromRow(r, st, app.theme, nil)
-			rt.header, rt.syncErr, rt.netKey = updated.header, updated.syncErr, updated.netKey
+			rt.header, rt.syncErr, rt.netKey, rt.matched = updated.header, updated.syncErr, updated.netKey, updated.matched
 			rt.body = ""
 			app.refreshTrustPopup(g)
 		}

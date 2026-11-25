@@ -50,6 +50,7 @@ type recordTrust struct {
 	noFetch bool                     // no source to ask: only the summary and header render
 	cancel  context.CancelFunc       // ends the fetches still running; nil when none started
 	netKey  *netTrustKey             // network rows: the source the details came from; nil for local rows
+	matched []dirclient.NetworkQuery // network rows: the search matches shown in the header
 	body    string                   // formatRecordTrust's output, cached for layout passes; "" when stale
 	sigs    section[*dirclient.SignatureStatus]
 	scans   section[dirclient.ScanResult]
@@ -402,6 +403,9 @@ func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string 
 	switch v := res.Verdict(); {
 	case v == dirclient.ScanUnsafe:
 		lines = append(lines, t.Color6+"unsafe"+t.Reset)
+		if listedUnsafe {
+			lines = append(lines, t.Color6+listedUnsafeNote+t.Reset)
+		}
 	case listedUnsafe:
 		lines = append(lines, t.Color6+"unsafe"+t.Reset, t.Color6+listedUnsafeNote+t.Reset)
 		if v == dirclient.ScanNone {
@@ -419,12 +423,17 @@ func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string 
 	}
 	if res.Dropped > 0 {
 		// The verdict counts the older reports too; say when one decides it.
-		lines = append(lines, muted(fmt.Sprintf("showing the %d newest of %d scan reports", len(reports), len(reports)+res.Dropped), t))
+		of := fmt.Sprintf("showing the %d newest of %d scan reports", len(reports), len(reports)+res.Dropped)
+		if !res.Complete {
+			of += " read" // more may exist on the server
+		}
+		lines = append(lines, muted(of, t))
 		if res.DroppedUnsafe {
 			lines = append(lines, t.Color6+"an older report not shown is unsafe"+t.Reset)
 		}
 		if res.DroppedUnreadable {
-			lines = append(lines, muted("an older report not shown could not be read", t))
+			// An unreadable report has no scan time, so it sorts oldest whatever its age.
+			lines = append(lines, t.Color6+"a report not shown could not be read"+t.Reset)
 		}
 	}
 	unreadable := 0

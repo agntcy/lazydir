@@ -62,6 +62,8 @@ type ScanReport struct {
 	MaxSeverity      string // "none", "info", "low", "medium", "high", "critical", "" if unspecified
 	ScannedAt        string
 	Findings         []Finding
+
+	scanTime time.Time // ScannedAt parsed once for ordering; zero when unreadable
 }
 
 // ClaimState is the outcome of a claim's last verification.
@@ -173,8 +175,9 @@ func (r ScanResult) Verdict() ScanVerdict {
 // ScannedAt, newest first. A report without a readable time sorts oldest;
 // reports with equal times keep the order they arrived in.
 func keepNewest(r *ScanResult, rep ScanReport) {
+	rep.scanTime = scannedAt(rep)
 	r.Reports = append(r.Reports, rep)
-	slices.SortStableFunc(r.Reports, func(a, b ScanReport) int { return scannedAt(b).Compare(scannedAt(a)) })
+	slices.SortStableFunc(r.Reports, func(a, b ScanReport) int { return b.scanTime.Compare(a.scanTime) })
 	if len(r.Reports) <= maxScanReports {
 		return
 	}
