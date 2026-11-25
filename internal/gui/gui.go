@@ -1201,6 +1201,7 @@ func (app *Gui) openInput(title, initialValue string, onConfirm func(string), on
 	iv.RenderTextArea()
 
 	_, _ = app.g.SetCurrentView(viewInput)
+	app.setFocusColors(app.g, viewInput)
 }
 
 // closeInput hides the input prompt and restores focus to the previous view.

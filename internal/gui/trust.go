@@ -49,6 +49,7 @@ type recordTrust struct {
 	peer    string                   // peer ID when the details come from that peer, "" otherwise
 	noFetch bool                     // no source to ask: only the summary and header render
 	cancel  context.CancelFunc       // ends the fetches still running; nil when none started
+	netKey  *netTrustKey             // network rows: the source the details came from; nil for local rows
 	sigs    section[*dirclient.SignatureStatus]
 	scans   section[dirclient.ScanResult]
 	ident   section[*dirclient.IdentityStatus]
@@ -66,8 +67,6 @@ func newRecordTrust(cid string, summary *dirclient.RecordSummary) *recordTrust {
 	}
 }
 
-// startTrustFetch fetches each section of rt from src concurrently and
-// re-renders the info popup as each one lands.
 // stop cancels the fetches still running for rt.
 func (rt *recordTrust) stop() {
 	if rt != nil && rt.cancel != nil {
@@ -75,6 +74,8 @@ func (rt *recordTrust) stop() {
 	}
 }
 
+// startTrustFetch fetches each section of rt from src concurrently and
+// re-renders the info popup as each one lands.
 func (app *Gui) startTrustFetch(rt *recordTrust, src *dirclient.TrustSource) {
 	parent, cancel := context.WithCancel(context.Background())
 	rt.cancel = cancel
@@ -187,8 +188,13 @@ func summaryFromDetails(rt *recordTrust) trustSummary {
 		owner := rt.ident.val.Owner
 		s.verified = triOf(owner != nil && owner.State == dirclient.ClaimVerified)
 	}
-	if !rt.scans.loading && rt.scans.err == nil {
+	if !rt.scans.loading {
+		// After a stream error the reports read so far still count: an unsafe
+		// one makes the record unsafe; all safe stays unknown (incomplete).
 		s.safe = triOfScan(rt.scans.val.Verdict())
+		if rt.scans.err != nil && s.safe != triNo {
+			s.safe = triUnknown
+		}
 	}
 	return s
 }
@@ -224,10 +230,12 @@ func formatTrustLine(s trustSummary, t Theme) string {
 // Signatures, Scans, Identity & ownership and Metadata sections.
 func formatRecordTrust(rt *recordTrust, t Theme) string {
 	summary := summaryFromDetails(rt)
+	listedUnsafe := false
 	if rt.summary != nil {
 		// The listing's marks stand in until the fetched details give a verdict.
-		// For Safe that is only while the scans load or when they failed before
-		// any report was read: a fetched unknown or not-scanned result stands.
+		// A listed safe verdict is used only while the scans load or when they
+		// failed before any report was read: a fetched unknown or not-scanned
+		// result stands. A listed unsafe verdict always stands (below).
 		listed := summaryFromRecord(rt.summary)
 		if summary.trusted == triUnknown {
 			summary.trusted = listed.trusted
@@ -243,6 +251,7 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 		// report: a listed unsafe verdict always stands.
 		if listed.safe == triNo {
 			summary.safe = triNo
+			listedUnsafe = true
 		}
 	}
 	var sb strings.Builder
@@ -257,7 +266,7 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 		return sb.String()
 	}
 	writeSection(&sb, "Signatures", rt.sigs, formatSignatures, t)
-	writeSection(&sb, "Scans", rt.scans, formatScans, t)
+	writeScansSection(&sb, rt.scans, listedUnsafe, t)
 	writeSection(&sb, "Identity & ownership", rt.ident, formatIdentity, t)
 	writeSection(&sb, "Metadata", rt.info, formatMetadata, t)
 	return sb.String()
@@ -278,6 +287,23 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 	default:
 		lines = render(s.val, t)
 	}
+	for _, l := range lines {
+		sb.WriteString("\n" + indent1 + l)
+	}
+}
+
+// writeScansSection is writeSection for the Scans section, except that a
+// stream error after some reports were read shows those reports under the
+// error note instead of hiding them.
+// listedUnsafe is true for a local record the listing marks unsafe.
+func writeScansSection(sb *strings.Builder, s section[dirclient.ScanResult], listedUnsafe bool, t Theme) {
+	render := func(res dirclient.ScanResult, t Theme) []string { return formatScans(res, listedUnsafe, t) }
+	if s.loading || s.err == nil || dirclient.IsUnsupported(s.err) || len(s.val.Reports) == 0 {
+		writeSection(sb, "Scans", s, render, t)
+		return
+	}
+	fmt.Fprintf(sb, "\n\n%sScans%s", t.Color5, t.Reset)
+	lines := append([]string{t.Color6 + plainText(s.err.Error()) + t.Reset}, render(s.val, t)...)
 	for _, l := range lines {
 		sb.WriteString("\n" + indent1 + l)
 	}
@@ -358,15 +384,26 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 	return lines
 }
 
-func formatScans(res dirclient.ScanResult, t Theme) []string {
+// formatScans renders the Scans section. When the listing marks the record
+// unsafe (listedUnsafe) and no fetched report is, the overall verdict is the
+// listing's: the server indexes it even when it could not store the report.
+func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string {
 	reports := res.Reports
 	var lines []string
-	switch res.Verdict() {
-	case dirclient.ScanSafe:
-		lines = append(lines, t.Color9+"safe"+t.Reset)
-	case dirclient.ScanUnsafe:
+	switch v := res.Verdict(); {
+	case v == dirclient.ScanUnsafe:
 		lines = append(lines, t.Color6+"unsafe"+t.Reset)
-	case dirclient.ScanUnknown:
+	case listedUnsafe && v == dirclient.ScanUnknown:
+		// The incomplete or unreadable note below says why.
+		lines = append(lines, t.Color6+"unsafe"+t.Reset+"  "+muted("(from listing)", t))
+	case listedUnsafe:
+		lines = append(lines, t.Color6+"unsafe"+t.Reset+"  "+muted("(from listing; no unsafe report returned)", t))
+		if v == dirclient.ScanNone {
+			return append(lines, muted("no scan reports available", t))
+		}
+	case v == dirclient.ScanSafe:
+		lines = append(lines, t.Color9+"safe"+t.Reset)
+	case v == dirclient.ScanUnknown:
 		lines = append(lines, muted("unknown", t))
 	default:
 		return []string{muted("not scanned", t)}

@@ -698,7 +698,8 @@ func TestFormatRecordTrust_ListingSafeFallback(t *testing.T) {
 		{"fetched, no reports", section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true}}, unknown},
 		{"fetched, unreadable", section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{{Unreadable: true}}}}, unknown},
 		{"failed before any report", section[dirclient.ScanResult]{err: boom}, listed},
-		{"failed after an unsafe report", section[dirclient.ScanResult]{err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{unsafe}}}, unknown},
+		{"failed after an unsafe report", section[dirclient.ScanResult]{err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{unsafe}}}, "✗ Safe"},
+		{"failed after a safe report", section[dirclient.ScanResult]{err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{{Scanner: scannerMCP, Safe: true}}}}, unknown},
 		{"loading", section[dirclient.ScanResult]{loading: true}, listed},
 	}
 	for _, tt := range tests {
@@ -734,11 +735,28 @@ func TestFormatRecordTrust_ListedUnsafeStands(t *testing.T) {
 			rt := loadedTrust()
 			rt.summary = listing
 			rt.scans = scans
-			first, _, _ := strings.Cut(plainTrust(rt), "\n")
+			got := plainTrust(rt)
+			first, _, _ := strings.Cut(got, "\n")
 			if !strings.HasSuffix(first, "✗ Safe") {
 				t.Errorf("summary = %q, want it to end with %q", first, "✗ Safe")
 			}
+			// The Scans section agrees with the summary once it has a result.
+			_, scansPart, _ := strings.Cut(got, "Scans\n")
+			if !scans.loading && !strings.Contains(scansPart, indent1+"unsafe  (from listing") {
+				t.Errorf("Scans section does not say unsafe from the listing:\n%s", got)
+			}
 		})
+	}
+
+	rt := loadedTrust()
+	rt.summary = listing
+	rt.scans = section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true}}
+	if got := plainTrust(rt); !strings.Contains(got, "no scan reports available") || strings.Contains(got, "not scanned") {
+		t.Errorf("empty fetch under a listed unsafe verdict:\n%s", got)
+	}
+	rt.scans = section[dirclient.ScanResult]{val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{safe}}}
+	if got := plainTrust(rt); !strings.Contains(got, "(from listing; no unsafe report returned)") || !strings.Contains(got, scannerMCP+"  safe") {
+		t.Errorf("all-safe fetch under a listed unsafe verdict should keep the scanner's own verdict:\n%s", got)
 	}
 }
 
@@ -998,5 +1016,94 @@ func TestDismissRecordTrust_CancelsFetches(t *testing.T) {
 	app.dismissRecordTrust(g)
 	if ctx.Err() == nil {
 		t.Error("fetches still running after the popup was dismissed")
+	}
+}
+
+func TestDismissStaleRecordTrust_CursorMoved(t *testing.T) {
+	app, g, rt := trustPopupGui(t)
+	app.state.recordDisplayRows = []recordDisplayRow{{record: &dirclient.RecordSummary{CID: rt.cid}}, {record: &dirclient.RecordSummary{CID: "other"}}}
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt {
+		t.Fatal("popup dismissed while its record is still highlighted")
+	}
+	app.state.recordCursor = 1
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != nil {
+		t.Error("popup kept after the cursor moved to another record")
+	}
+	if ipv, _ := g.View(viewInfoPopup); ipv.Visible {
+		t.Error("info popup still visible after the cursor moved")
+	}
+}
+
+func TestDismissStaleRecordTrust_NetworkSourceChanged(t *testing.T) {
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: "peer-1", DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	rt := networkTrustFromRow(row, netSyncEntry{status: netSyncing}, defaultTheme, nil)
+	app.state.recordTrust = rt
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt {
+		t.Fatal("popup dismissed while the row still has the same source")
+	}
+	// The sync finished: the details now come from this node.
+	app.state.net.status = map[string]netSyncEntry{trustCID: {status: netSynced}}
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != nil {
+		t.Error("peer details kept after the row synced")
+	}
+}
+
+func TestHelpOverErroredInfoPopup(t *testing.T) {
+	// Help opened over an info popup holding an error neither inherits its
+	// red frame nor leaves it red for the next panel, and closing the popup
+	// afterwards returns focus to Records, not to the hidden popup.
+	app, g, rt := trustPopupGui(t)
+	app.state.popupPrevView = viewRecords
+	rt.sigs = section[*dirclient.SignatureStatus]{err: errors.New("boom")}
+	_, _ = g.SetCurrentView(viewInfoPopup)
+	app.renderInfoPopup(g)
+	if g.SelFrameColor != gocui.ColorRed {
+		t.Fatalf("info popup focus color = %v, want red", g.SelFrameColor)
+	}
+
+	_ = app.openHelp(g, nil)
+	if g.SelFrameColor != app.theme.ActiveBorderColor {
+		t.Errorf("help frame = %v, want the active border color", g.SelFrameColor)
+	}
+	app.hidePopup(g, viewHelp)
+	if cv := g.CurrentView(); cv == nil || cv.Name() != viewInfoPopup || g.SelFrameColor != gocui.ColorRed {
+		t.Errorf("back on %v with frame %v, want the info popup in red", cv, g.SelFrameColor)
+	}
+
+	_ = app.infoPopupClose(g, nil)
+	if cv := g.CurrentView(); cv == nil || cv.Name() != viewRecords {
+		t.Errorf("focus after closing = %v, want Records", cv)
+	}
+	if g.SelFrameColor != app.theme.ActiveBorderColor {
+		t.Errorf("frame after closing = %v, want the active border color", g.SelFrameColor)
+	}
+}
+
+func TestFormatScans_PartialAfterError(t *testing.T) {
+	t.Parallel()
+
+	// UD1: reports read before a stream error are shown under the error note.
+	rt := loadedTrust()
+	rt.scans = section[dirclient.ScanResult]{
+		err: errors.New("pulling scan reports: server could not list referrers"),
+		val: dirclient.ScanResult{Reports: []dirclient.ScanReport{{Scanner: scannerMCP, Version: "1.0", Findings: []dirclient.Finding{{RuleID: "R1", Message: "shell exec"}}}}},
+	}
+	got := plainTrust(rt)
+	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✗ Safe") {
+		t.Errorf("Safe mark not unsafe after an unsafe report and an error:\n%s", got)
+	}
+	want := "Scans\n" + indent1 + "pulling scan reports: server could not list referrers\n" + indent1 + "unsafe\n" + indent1 + "scan report list incomplete (1 retained)"
+	if !strings.Contains(got, want) || !strings.Contains(got, "shell exec") {
+		t.Errorf("partial reports not shown under the error:\n%s", got)
+	}
+	if raw := formatRecordTrust(rt, defaultTheme); !strings.Contains(raw, defaultTheme.Color6+"pulling scan reports") {
+		t.Errorf("stream error not red: %q", raw)
 	}
 }

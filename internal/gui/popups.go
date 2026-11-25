@@ -29,8 +29,24 @@ func (app *Gui) showPopup(g *gocui.Gui, name string) {
 	v.Visible = true
 	_, _ = g.SetViewOnTop(name)
 	_, _ = g.SetCurrentView(name)
+	app.setFocusColors(g, name)
 	app.syncHighlight(g, name)
 	app.renderStatus(g)
+}
+
+// setFocusColors sets the focus frame and title colors for the view that
+// just took focus: the info popup's own colors, which show whether it holds
+// an error, else the theme's active border color.
+func (app *Gui) setFocusColors(g *gocui.Gui, target string) {
+	g.SelFrameColor = app.theme.ActiveBorderColor
+	g.SelFgColor = app.theme.ActiveBorderColor
+	if target != viewInfoPopup {
+		return
+	}
+	if v, err := g.View(viewInfoPopup); err == nil && v.Visible {
+		g.SelFrameColor = v.FrameColor
+		g.SelFgColor = v.TitleColor
+	}
 }
 
 // hidePopup hides a popup view and restores focus to the previously active view.
@@ -40,17 +56,15 @@ func (app *Gui) hidePopup(g *gocui.Gui, name string) {
 		return
 	}
 	v.Visible = false
-	g.SelFrameColor = app.theme.ActiveBorderColor
-	g.SelFgColor = app.theme.ActiveBorderColor
 	target := app.state.popupPrevView
 	if target == "" {
 		target = viewRecords
 	}
 	_, _ = g.SetCurrentView(target)
-	if ipv, err := g.View(viewInfoPopup); err == nil && target == viewInfoPopup && ipv.Visible {
-		// Back on the info popup: its frame color shows whether it holds an error.
-		g.SelFrameColor = ipv.FrameColor
-		g.SelFgColor = ipv.TitleColor
+	app.setFocusColors(g, target)
+	if target == viewInfoPopup {
+		// Back on the info popup: closing it must not return focus to itself.
+		app.state.popupPrevView = app.state.infoPopupPanel
 	}
 	app.syncHighlight(g, target)
 	app.renderStatus(g)
@@ -132,7 +146,10 @@ func (app *Gui) menuClose(g *gocui.Gui, v *gocui.View) error {
 
 func (app *Gui) infoPopupClose(g *gocui.Gui, v *gocui.View) error {
 	target := app.state.popupPrevView
-	if target == "" {
+	if target == "" || target == viewInfoPopup {
+		target = app.state.infoPopupPanel
+	}
+	if target == "" || target == viewInfoPopup {
 		target = viewRecords
 	}
 	_ = app.closeInfoPopup(g, v)
@@ -323,6 +340,7 @@ func (app *Gui) openHelp(g *gocui.Gui, v *gocui.View) error {
 	}
 	hv.Visible = true
 	_, _ = g.SetCurrentView(viewHelp)
+	app.setFocusColors(g, viewHelp)
 	_, _ = g.SetViewOnTop(viewHelp)
 	return nil
 }
@@ -553,11 +571,6 @@ func writeClipboard(text string) error {
 	return cmd.Run()
 }
 
-// dismissRecordTrust drops the open Records trust popup, so a server switch,
-// token refresh, reconnect or browse-mode switch cannot keep the previous
-// source's verdicts up or let in-flight fetches land: a nil recordTrust makes
-// applySection drop them. Focus returns without focusTo, which would start a
-// preview against the client about to close. Must run on the GUI goroutine.
 // cursorRecordCID is the CID of the highlighted Records row, "" when none.
 func (app *Gui) cursorRecordCID() string {
 	if app.state.browse == browseNetwork {
@@ -574,11 +587,26 @@ func (app *Gui) cursorRecordCID() string {
 // dismissStaleRecordTrust closes the trust popup when the highlighted row is
 // no longer its record: the cursor moved, or the row went away.
 func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
-	if rt := app.state.recordTrust; rt != nil && app.cursorRecordCID() != rt.cid {
+	rt := app.state.recordTrust
+	if rt == nil {
+		return
+	}
+	stale := app.cursorRecordCID() != rt.cid
+	if !stale && rt.netKey != nil {
+		// A network row whose sync finished or failed now has another source.
+		r, _ := app.netCursorRow()
+		stale = netTrustKeyOf(r, app.state.net.status[r.CID]) != *rt.netKey
+	}
+	if stale {
 		app.dismissRecordTrust(g)
 	}
 }
 
+// dismissRecordTrust drops the open Records trust popup, so a server switch,
+// token refresh, reconnect or browse-mode switch cannot keep the previous
+// source's verdicts up or let in-flight fetches land: a nil recordTrust makes
+// applySection drop them. Focus returns without focusTo, which would start a
+// preview against the client about to close. Must run on the GUI goroutine.
 func (app *Gui) dismissRecordTrust(g *gocui.Gui) {
 	if app.state.recordTrust == nil {
 		return

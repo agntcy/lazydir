@@ -976,6 +976,22 @@ func netTrustOrigin(r dirclient.NetworkResult, st netSyncEntry) trustOrigin {
 	}
 }
 
+// netTrustKey is where a network row's trust details come from: the origin,
+// the peer, and the sync error shown with them. A change means the open
+// popup describes another source.
+type netTrustKey struct {
+	origin          trustOrigin
+	addr, peer, err string
+}
+
+func netTrustKeyOf(r dirclient.NetworkResult, st netSyncEntry) netTrustKey {
+	k := netTrustKey{origin: netTrustOrigin(r, st), addr: r.DirAddr, peer: r.PeerID}
+	if st.status == netFailed {
+		k.err = st.err
+	}
+	return k
+}
+
 // netRecordToggleInfo is `i` in network mode: it toggles the Records info
 // popup with the row's trust details, from this node once synced and from
 // the announcing peer otherwise. A failed row also shows its sync error.
@@ -1025,6 +1041,8 @@ func (app *Gui) netRecordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, peerErr error) *recordTrust {
 	origin := netTrustOrigin(r, st)
 	rt := newRecordTrust(r.CID, nil)
+	key := netTrustKeyOf(r, st)
+	rt.netKey = &key
 	state := ""
 	if origin == originNoAddr {
 		state = netStateNoAddress
