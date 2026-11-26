@@ -17,6 +17,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -642,10 +644,11 @@ func TestFormatRecordTrust_SanitizesServerText(t *testing.T) {
 func TestFormatRecordTrust_SummaryPrefersDetails(t *testing.T) {
 	t.Parallel()
 
-	// The listing said untrusted and unscanned; the fetched details say otherwise.
+	// The listing said untrusted; the fetched details say otherwise. The
+	// listing has no scan verdict, so all-safe reports leave Safe unknown (D51).
 	rt := loadedTrust()
 	rt.summary = &dirclient.RecordSummary{Verified: true}
-	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✓ Safe") {
+	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") {
 		t.Errorf("summary ignores fetched details:\n%s", got)
 	}
 	// A loaded identity status without a verified owner wins over the listing.
@@ -1047,11 +1050,19 @@ func TestDismissStaleRecordTrust_NetworkSourceChanged(t *testing.T) {
 	if app.state.recordTrust != rt {
 		t.Fatal("popup dismissed while the row still has the same source")
 	}
-	// The sync finished: the details now come from this node.
+	// The sync finished (D53): the popup stays with the peer's details and its
+	// label; only the row status in the header changes, with no new fetch.
+	rt.sigs = section[*dirclient.SignatureStatus]{val: &dirclient.SignatureStatus{Success: true}}
 	app.state.net.status = map[string]netSyncEntry{trustCID: {status: netSynced}}
 	app.dismissStaleRecordTrust(g)
-	if app.state.recordTrust != nil {
-		t.Error("peer details kept after the row synced")
+	if app.state.recordTrust != rt {
+		t.Fatal("popup closed when its row synced")
+	}
+	if rt.peer == "" || rt.sigs.val == nil || rt.cancel != nil {
+		t.Errorf("peer label %q, sections %+v, cancel set %v: want the fetched peer details kept, no new fetch", rt.peer, rt.sigs, rt.cancel != nil)
+	}
+	if rt.netKey.origin != originNode {
+		t.Errorf("row status not refreshed: origin %v", rt.netKey.origin)
 	}
 }
 
@@ -1168,14 +1179,15 @@ func TestDismissStaleRecordTrust_SyncFailureUpdatesInPlace(t *testing.T) {
 	app.state.net.results = []dirclient.NetworkResult{row}
 	rt := networkTrustFromRow(row, netSyncEntry{status: netSyncing}, defaultTheme, nil)
 	rt.sigs = section[*dirclient.SignatureStatus]{val: &dirclient.SignatureStatus{Success: true}}
+	_ = rt.rendered(defaultTheme) // the cached body must be rebuilt too
 	app.state.recordTrust = rt
 	app.state.net.status = map[string]netSyncEntry{trustCID: {status: netFailed, err: "sync refused"}}
 	app.dismissStaleRecordTrust(g)
 	if app.state.recordTrust != rt {
 		t.Fatal("popup dismissed although its source did not change")
 	}
-	if rt.syncErr != "sync refused" || !strings.Contains(plainTrust(rt), "sync refused") || rt.sigs.val == nil {
-		t.Errorf("sync error not shown in place:\n%s", plainTrust(rt))
+	if got := stripANSI(rt.rendered(defaultTheme)); rt.syncErr != "sync refused" || !strings.Contains(got, "sync refused") || rt.sigs.val == nil {
+		t.Errorf("sync error not shown in place:\n%s", got)
 	}
 }
 
@@ -1277,14 +1289,138 @@ func TestDismissStaleRecordTrust_SearchMatchesChanged(t *testing.T) {
 	app.state.browse = browseNetwork
 	app.state.net.results = []dirclient.NetworkResult{row}
 	rt := networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil)
+	_ = rt.rendered(defaultTheme) // the cached body must be rebuilt too
 	app.state.recordTrust = rt
 	row.Matched = two[:1]
 	app.state.net.results = []dirclient.NetworkResult{row}
 	app.dismissStaleRecordTrust(g)
-	if app.state.recordTrust != rt || strings.Contains(plainTrust(rt), "beta") {
-		t.Errorf("header kept the old matches:\n%s", plainTrust(rt))
+	if got := stripANSI(rt.rendered(defaultTheme)); app.state.recordTrust != rt || strings.Contains(got, "beta") {
+		t.Errorf("header kept the old matches:\n%s", got)
 	}
 }
 
 // trustPeerID is the announcing peer of the network rows in these tests.
 const trustPeerID = "peer-1"
+
+func TestFormatRecordTrust_ListedUnsafeNoteEveryState(t *testing.T) {
+	t.Parallel()
+
+	// UD9: a listed unsafe record shows ✗ Safe and the red note in every
+	// Scans state, loading included, exactly once.
+	listing := &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanUnsafe}
+	safe := dirclient.ScanReport{Scanner: scannerMCP, Safe: true}
+	boom := errors.New("boom")
+	for name, scans := range map[string]section[dirclient.ScanResult]{
+		"while scans load":     {loading: true},
+		"failed, no report":    {err: boom},
+		"unsupported":          {err: status.Error(codes.Unimplemented, "pull referrer")},
+		"failed after reports": {err: boom, val: dirclient.ScanResult{Reports: []dirclient.ScanReport{safe}}},
+		"complete, safe":       {val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{safe}}},
+		"complete, unsafe":     {val: dirclient.ScanResult{Complete: true, Reports: []dirclient.ScanReport{{Scanner: scannerMCP}}}},
+		"complete, no reports": {val: dirclient.ScanResult{Complete: true}},
+		"partial, safe":        {val: dirclient.ScanResult{Reports: []dirclient.ScanReport{safe}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rt := loadedTrust()
+			rt.summary = listing
+			rt.scans = scans
+			raw := formatRecordTrust(rt, defaultTheme)
+			if !strings.HasPrefix(stripANSI(raw), "✓ Trusted   ✓ Verified   ✗ Safe") {
+				t.Errorf("Safe not ✗:\n%s", stripANSI(raw))
+			}
+			if n := strings.Count(raw, defaultTheme.Color6+"The listing reports an unsafe scan."); n != 1 {
+				t.Errorf("listing note shown %d times, want once:\n%s", n, stripANSI(raw))
+			}
+		})
+	}
+}
+
+func TestRecordTrust_FollowsRecordAcrossReload(t *testing.T) {
+	// D53: a reload that still lists the popup's record keeps the cursor on it
+	// and the popup open; once it is gone the popup closes.
+	app, g, rt := trustPopupGui(t)
+	rt.summary = &dirclient.RecordSummary{CID: rt.cid, Scan: dirclient.ScanSafe}
+	app.state.page.records = []*dirclient.RecordSummary{{CID: "a"}, {CID: "b"}, {CID: rt.cid}}
+	app.rebuildRecordRows()
+	if app.state.recordCursor != 2 {
+		t.Fatalf("cursor = %d, want 2 (the popup's record)", app.state.recordCursor)
+	}
+	app.state.page.records = []*dirclient.RecordSummary{{CID: rt.cid, Scan: dirclient.ScanUnsafe}, {CID: "a"}}
+	app.rebuildRecordRows()
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordCursor != 0 || app.state.recordTrust != rt || rt.summary.Scan != dirclient.ScanUnsafe {
+		t.Fatalf("cursor %d, popup kept %v, marks %v: want the record followed and its marks refreshed", app.state.recordCursor, app.state.recordTrust == rt, rt.summary.Scan)
+	}
+	app.state.page.records = []*dirclient.RecordSummary{{CID: "a"}}
+	app.rebuildRecordRows()
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != nil {
+		t.Error("popup kept after its record left the list")
+	}
+}
+
+func TestNetRecordTrust_FollowsRowAcrossReload(t *testing.T) {
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	rt := networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil)
+	app.state.recordTrust = rt
+	// While the search reloads the row may be missing: the popup waits.
+	app.state.net.loading = true
+	app.state.net.results = nil
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt {
+		t.Fatal("popup closed while the search reloads")
+	}
+	app.state.net.loading = false
+	app.state.net.results = []dirclient.NetworkResult{{CID: "another-cid", PeerID: trustPeerID, DirAddr: trustPeerAddr}, row}
+	app.writeNetRecords(io.Discard, 80)
+	app.dismissStaleRecordTrust(g)
+	if app.state.net.cursor != 1 || app.state.recordTrust != rt {
+		t.Errorf("cursor %d, popup kept %v: want the row followed", app.state.net.cursor, app.state.recordTrust == rt)
+	}
+}
+
+func TestFormatRecordTrust_ListedNoScanVerdict(t *testing.T) {
+	t.Parallel()
+
+	// D51: listed not scanned + all reports safe -> ? Safe with a muted note;
+	// listed safe -> ✓ Safe; a network record (no listing) -> ✓ Safe.
+	rt := loadedTrust()
+	rt.summary = &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanNone}
+	raw := formatRecordTrust(rt, defaultTheme)
+	got := stripANSI(raw)
+	if !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ? Safe") || !strings.Contains(raw, defaultTheme.Color10+"The listing has no scan verdict. All attached reports are safe.") {
+		t.Errorf("listed not scanned with safe reports:\n%s", got)
+	}
+	if !strings.Contains(got, scannerMCP+" 0.4.2  safe") {
+		t.Errorf("each report should keep its own verdict:\n%s", got)
+	}
+	rt.summary = &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe}
+	rt.body = ""
+	if got := plainTrust(rt); !strings.HasPrefix(got, "✓ Trusted   ✓ Verified   ✓ Safe") || strings.Contains(got, "no scan verdict") {
+		t.Errorf("listed safe with safe reports:\n%s", got)
+	}
+	rt.summary = nil
+	if got := plainTrust(rt); !strings.Contains(got, "✓ Safe") || strings.Contains(got, "no scan verdict") {
+		t.Errorf("network record with safe reports:\n%s", got)
+	}
+}
+
+func TestNetworkRows_KeptRowShowsCurrentMatches(t *testing.T) {
+	t.Parallel()
+
+	// A kept row lists only the current search's matches; kept keeps them all.
+	alpha := dirclient.NetworkQuery{Category: dirclient.FilterSkill, Value: "alpha"}
+	beta := dirclient.NetworkQuery{Category: dirclient.FilterSkill, Value: "beta"}
+	kept := map[string]dirclient.NetworkResult{trustCID: {CID: trustCID, Matched: []dirclient.NetworkQuery{alpha, beta}}}
+	rows := networkRows(nil, kept, []dirclient.NetworkQuery{alpha}, 1)
+	if len(rows) != 1 || rows[0].Score != 1 || !slices.Equal(rows[0].Matched, []dirclient.NetworkQuery{alpha}) {
+		t.Fatalf("rows = %+v, want the kept row with only alpha", rows)
+	}
+	if len(kept[trustCID].Matched) != 2 {
+		t.Error("kept row lost its other matches")
+	}
+}

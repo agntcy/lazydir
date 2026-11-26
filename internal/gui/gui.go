@@ -857,7 +857,10 @@ func (app *Gui) startQuery(resetCursor bool) {
 	app.state.page.reset()
 	app.state.queryGen++
 	app.state.page.loading = true
-	if resetCursor {
+	// An open trust popup stays tied to its record across the reload: the rows
+	// stay until the page lands, and rebuildRecordRows puts the cursor back on
+	// that record (D53).
+	if resetCursor && !app.trustPopupFollowsLocalRecord() {
 		app.state.recordCursor = 0
 		// Clear the previous query's rows right away. The silent
 		// (resetCursor=false) refresh keeps them on screen until the new page
@@ -1159,6 +1162,14 @@ func (app *Gui) rebuildRecordRows() {
 		rows = append(rows, recordDisplayRow{record: r})
 	}
 	app.state.recordDisplayRows = rows
+	if app.trustPopupFollowsLocalRecord() {
+		for i, r := range rows {
+			if r.record != nil && r.record.CID == app.state.recordTrust.cid {
+				app.state.recordCursor = i
+				break
+			}
+		}
+	}
 	if max := len(rows) - 1; app.state.recordCursor > max {
 		app.state.recordCursor = max
 	}

@@ -333,7 +333,8 @@ func (app *Gui) pruneNetSelection() {
 
 // networkRows lists results (already sorted by score), then the kept rows
 // missing from them whose matched queries overlap qs at least minScore times,
-// scored by that overlap. Rows are deduplicated by CID.
+// scored by that overlap and showing only those matches. Rows are
+// deduplicated by CID.
 func networkRows(results []dirclient.NetworkResult, kept map[string]dirclient.NetworkResult, qs []dirclient.NetworkQuery, minScore uint32) []dirclient.NetworkResult {
 	seen := map[string]bool{}
 	var rows []dirclient.NetworkResult
@@ -358,15 +359,18 @@ func networkRows(results []dirclient.NetworkResult, kept map[string]dirclient.Ne
 			continue
 		}
 		r := kept[cid]
-		var score uint32
+		// Show only the matches of the current search; kept keeps them all
+		// for later searches.
+		var matched []dirclient.NetworkQuery
 		for _, m := range r.Matched {
 			if want[m] {
-				score++
+				matched = append(matched, m)
 			}
 		}
-		if score >= minScore {
+		if score := uint32(len(matched)); score >= minScore {
 			seen[cid] = true
 			r.Score = score
+			r.Matched = matched
 			rows = append(rows, r)
 		}
 	}
@@ -468,6 +472,15 @@ func (app *Gui) writeNetRecords(w io.Writer, viewW int) int {
 			fmt.Fprintf(w, "%s%s%s%s\n", strings.Repeat(" ", rowGutterWidth), app.theme.Color10, ns.notice, app.theme.Reset)
 		}
 		return 0
+	}
+	if rt := app.state.recordTrust; rt != nil && rt.netKey != nil {
+		// An open trust popup stays tied to its row across a reload (D53).
+		for i, r := range rows {
+			if r.CID == rt.cid {
+				ns.cursor = i
+				break
+			}
+		}
 	}
 	ns.cursor = min(max(ns.cursor, 0), len(rows)-1)
 	total := len(app.networkQueries())

@@ -592,23 +592,22 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 	if rt == nil {
 		return
 	}
+	if rt.netKey != nil && app.state.net.loading {
+		return // the search reloads: judge the row once its results land
+	}
 	if app.cursorRecordCID() != rt.cid {
 		app.dismissRecordTrust(g)
 		return
 	}
+	// The record is still listed: refresh only the listing's marks, in memory.
+	// The sections stay as fetched when i was pressed (D39, D53).
 	switch {
 	case rt.netKey != nil:
 		r, _ := app.netCursorRow()
 		st := app.state.net.status[r.CID]
-		key := netTrustKeyOf(r, st)
-		if key.origin != rt.netKey.origin || key.addr != rt.netKey.addr || key.peer != rt.netKey.peer {
-			// The sync finished: the details now come from another source.
-			app.dismissRecordTrust(g)
-			return
-		}
-		if key.err != rt.netKey.err || !slices.Equal(rt.matched, r.Matched) {
-			// Same source, new sync error or search matches: show them with
-			// the details already in.
+		if netTrustKeyOf(r, st) != *rt.netKey || !slices.Equal(rt.matched, r.Matched) {
+			// A sync finished or failed, or the search matched otherwise:
+			// update the header; the peer label stays with the peer's details.
 			updated := networkTrustFromRow(r, st, app.theme, nil)
 			rt.header, rt.syncErr, rt.netKey, rt.matched = updated.header, updated.syncErr, updated.netKey, updated.matched
 			rt.body = ""
@@ -622,6 +621,13 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 			app.refreshTrustPopup(g)
 		}
 	}
+}
+
+// trustPopupFollowsLocalRecord reports whether a local record's trust popup
+// is open, so a reload of the list keeps the cursor on that record.
+func (app *Gui) trustPopupFollowsLocalRecord() bool {
+	rt := app.state.recordTrust
+	return rt != nil && rt.netKey == nil && app.state.browse == browseLocal
 }
 
 // dismissRecordTrust drops the open Records trust popup, so a server switch,

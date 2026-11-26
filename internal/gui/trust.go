@@ -233,7 +233,7 @@ func formatTrustLine(s trustSummary, t Theme) string {
 // Signatures, Scans, Identity & ownership and Metadata sections.
 func formatRecordTrust(rt *recordTrust, t Theme) string {
 	summary := summaryFromDetails(rt)
-	listedUnsafe := false
+	listedUnsafe, listedNoScan := false, false
 	if rt.summary != nil {
 		// The listing's marks stand in until the fetched details give a verdict.
 		// A listed safe verdict is used only while the scans load or when they
@@ -256,6 +256,12 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 			summary.safe = triNo
 			listedUnsafe = true
 		}
+		// A listing with no scan verdict (also every v1.8 listing) keeps Safe
+		// unknown even when the attached reports are all safe (D51).
+		if rt.summary.Scan == dirclient.ScanNone && summary.safe == triYes {
+			summary.safe = triUnknown
+			listedNoScan = true
+		}
 	}
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
@@ -269,7 +275,7 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 		return sb.String()
 	}
 	writeSection(&sb, "Signatures", rt.sigs, formatSignatures, t)
-	writeScansSection(&sb, rt.scans, listedUnsafe, t)
+	writeScansSection(&sb, rt.scans, listedUnsafe, listedNoScan, t)
 	writeSection(&sb, "Identity & ownership", rt.ident, formatIdentity, t)
 	writeSection(&sb, "Metadata", rt.info, formatMetadata, t)
 	return sb.String()
@@ -299,12 +305,16 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 // stream error after some reports were read shows those reports under the
 // error note instead of hiding them.
 // listedUnsafe is true for a local record the listing marks unsafe.
-func writeScansSection(sb *strings.Builder, s section[dirclient.ScanResult], listedUnsafe bool, t Theme) {
-	render := func(res dirclient.ScanResult, t Theme) []string { return formatScans(res, listedUnsafe, t) }
+// listedNoScan is true for a local record the listing has no scan verdict for
+// while every attached report is safe.
+func writeScansSection(sb *strings.Builder, s section[dirclient.ScanResult], listedUnsafe, listedNoScan bool, t Theme) {
+	render := func(res dirclient.ScanResult, t Theme) []string {
+		return formatScans(res, listedUnsafe, listedNoScan, t)
+	}
 	if s.loading || s.err == nil || len(s.val.Reports) == 0 {
 		writeSection(sb, "Scans", s, render, t)
-		if listedUnsafe && !s.loading && s.err != nil {
-			// No report to show: still say why Safe is ✗.
+		if listedUnsafe && (s.loading || s.err != nil) {
+			// formatScans did not run: still say why Safe is ✗ (D52).
 			sb.WriteString("\n" + indent1 + t.Color6 + listedUnsafeNote + t.Reset)
 		}
 		return
@@ -391,13 +401,18 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 	return lines
 }
 
-// listedUnsafeNote explains an unsafe Safe mark that no fetched report backs.
-const listedUnsafeNote = "The listing reports an unsafe scan."
+// listedUnsafeNote says the listing marks the record unsafe; it shows in
+// every Scans state of such a record (D52). listedNoScanNote explains the ?
+// Safe mark of a record the listing has no scan verdict for (D51).
+const (
+	listedUnsafeNote = "The listing reports an unsafe scan."
+	listedNoScanNote = "The listing has no scan verdict. All attached reports are safe."
+)
 
 // formatScans renders the Scans section. When the listing marks the record
 // unsafe (listedUnsafe) and no fetched report is, the overall verdict is the
 // listing's: the server indexes it even when it could not store the report.
-func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string {
+func formatScans(res dirclient.ScanResult, listedUnsafe, listedNoScan bool, t Theme) []string {
 	reports := res.Reports
 	var lines []string
 	switch v := res.Verdict(); {
@@ -411,6 +426,8 @@ func formatScans(res dirclient.ScanResult, listedUnsafe bool, t Theme) []string 
 		if v == dirclient.ScanNone {
 			return append(lines, muted("no scan reports available", t))
 		}
+	case v == dirclient.ScanSafe && listedNoScan:
+		lines = append(lines, muted("unknown", t), muted(listedNoScanNote, t))
 	case v == dirclient.ScanSafe:
 		lines = append(lines, t.Color9+"safe"+t.Reset)
 	case v == dirclient.ScanUnknown:
