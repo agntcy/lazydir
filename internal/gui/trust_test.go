@@ -1695,9 +1695,9 @@ func TestListUntilRecord(t *testing.T) {
 	}
 	server := recs("a", "b", "c", "d", "e", "f")
 	var calls int
-	fetch := func(offset uint32) (*dirclient.SummaryPage, error) {
+	fetch := func(limit, offset uint32) (*dirclient.SummaryPage, error) {
 		calls++
-		end := min(int(offset)+2, len(server))
+		end := min(int(offset+limit), len(server))
 		return &dirclient.SummaryPage{Records: slices.Clone(server[offset:end]), HasMore: end < len(server), Total: uint32(len(server))}, nil
 	}
 	for _, tc := range []struct {
@@ -1711,10 +1711,11 @@ func TestListUntilRecord(t *testing.T) {
 		{"on the first page", "b", 6, 2, 1},
 		{"on a later page", "e", 6, 6, 3},
 		{"beyond the depth", "f", 4, 4, 2},
+		{"the last page asks only for the rest of depth", "f", 5, 5, 3},
 		{"not listed", "zz", 100, 6, 3},
 	} {
 		calls = 0
-		page, err := listUntilRecord(fetch, tc.cid, tc.depth)
+		page, err := listUntilRecord(fetch, 2, tc.cid, tc.depth)
 		if err != nil || len(page.Records) != tc.wantLen || calls != tc.wantCalls {
 			t.Errorf("%s: err %v, %d records in %d calls; want %d in %d", tc.name, err, len(page.Records), calls, tc.wantLen, tc.wantCalls)
 		}
@@ -1722,22 +1723,53 @@ func TestListUntilRecord(t *testing.T) {
 			t.Errorf("%s: HasMore after the last page", tc.name)
 		}
 	}
-	stuck := func(offset uint32) (*dirclient.SummaryPage, error) {
+	stuck := func(_, offset uint32) (*dirclient.SummaryPage, error) {
 		if offset > 0 {
 			return &dirclient.SummaryPage{HasMore: true}, nil
 		}
 		return &dirclient.SummaryPage{Records: recs("a"), HasMore: true}, nil
 	}
-	if page, err := listUntilRecord(stuck, "zz", 100); err != nil || len(page.Records) != 1 {
+	if page, err := listUntilRecord(stuck, 2, "zz", 100); err != nil || len(page.Records) != 1 {
 		t.Errorf("a server that does not advance: err %v, %d records", err, len(page.Records))
 	}
-	failing := func(offset uint32) (*dirclient.SummaryPage, error) {
+	shrunk := func(_, offset uint32) (*dirclient.SummaryPage, error) {
+		if offset > 0 {
+			return &dirclient.SummaryPage{Total: 1}, nil // the rest was deleted meanwhile
+		}
+		return &dirclient.SummaryPage{Records: recs("a"), HasMore: true, Total: 3}, nil
+	}
+	if page, _ := listUntilRecord(shrunk, 2, "zz", 100); page.HasMore || page.Total != 1 {
+		t.Errorf("an empty last page: HasMore %v, Total %d; want false, 1", page.HasMore, page.Total)
+	}
+	failing := func(_, offset uint32) (*dirclient.SummaryPage, error) {
 		if offset > 0 {
 			return nil, errors.New("boom")
 		}
 		return &dirclient.SummaryPage{Records: recs("a"), HasMore: true}, nil
 	}
-	if _, err := listUntilRecord(failing, "zz", 100); err == nil {
+	if _, err := listUntilRecord(failing, 2, "zz", 100); err == nil {
 		t.Error("a failed later page was not reported")
+	}
+}
+
+func TestReloadFollow_KeepsDepthAcrossSupersededReloads(t *testing.T) {
+	app, _, rt := trustPopupGui(t)
+	app.state.browse = browseLocal
+	rt.summary = &dirclient.RecordSummary{CID: rt.cid}
+	for range 120 {
+		app.state.page.records = append(app.state.page.records, &dirclient.RecordSummary{CID: "x"})
+	}
+	if cid, depth := app.reloadFollow(50); cid != rt.cid || depth != 170 {
+		t.Fatalf("first reload: %q, depth %d; want %q, 170", cid, depth, rt.cid)
+	}
+	// The first reload cleared the pages; a second one supersedes it.
+	app.state.page.reset()
+	app.state.recordDisplayRows = nil
+	if _, depth := app.reloadFollow(50); depth != 170 {
+		t.Errorf("superseding reload: depth %d, want 170", depth)
+	}
+	app.state.recordTrust = nil
+	if cid, _ := app.reloadFollow(50); cid != "" {
+		t.Error("followed with no popup open")
 	}
 }

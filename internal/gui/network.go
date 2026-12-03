@@ -453,8 +453,8 @@ func (app *Gui) networkTitle() string {
 
 // renderNetRecords redraws the Records panel and the options bar, whose
 // selected count follows the network selection, when the GUI is running.
-// The network rows changed, so an open trust popup's row is found again first
-// (D53); cursor moves redraw through renderRecordsView and never follow.
+// renderRecordsView finds an open trust popup's row again on every redraw
+// (D53); without a GUI (unit tests) followNetTrustRow runs here instead.
 func (app *Gui) renderNetRecords() {
 	if app.g == nil {
 		app.followNetTrustRow()
