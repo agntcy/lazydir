@@ -38,6 +38,10 @@ const (
 	netStateUnreachable = noticePeerUnreachable + "\nS sync it into this node"
 	netStateNoAddress   = noticeNoDirAddr
 	netStateNotFetched  = "Trust details were not available when record info opened. Close and reopen it (i) to fetch them."
+	// netStateNodeCopyGone and netStateAskPeer: a popup that fetched from this
+	// node, whose copy is no longer marked synced.
+	netStateNodeCopyGone = "These details came from this node when record info opened. The record is no longer marked synced."
+	netStateAskPeer      = "Close and reopen it (i) to ask the announcing peer."
 	// netStateReportedByPeer labels trust details fetched from the announcing
 	// peer, formatted with its peer ID.
 	netStateReportedByPeer = "(reported by peer %s, not verified here)"

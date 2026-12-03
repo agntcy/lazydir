@@ -133,6 +133,14 @@ func (app *Gui) dirCallCurrent(c dirCall) bool {
 	return c.gen == app.state.dirGen
 }
 
+// dirCallRetired reports whether an action's client was replaced for the same
+// selection (a token refresh) while it ran. Its successes still apply, but its
+// failures may only be the closed connection, so they are not shown and do
+// not clear what the user can retry. Must be called on the GUI goroutine.
+func (app *Gui) dirCallRetired(c dirCall) bool {
+	return c.client != app.state.client
+}
+
 func (app *Gui) isSelected(cid string) bool {
 	_, ok := app.state.selection[cid]
 	return ok
@@ -408,11 +416,15 @@ func (app *Gui) runBatchDelete(dc dirCall, id uint64, records []*dirclient.Recor
 			app.renderStatus(g)
 			return nil
 		}
+		retired := app.dirCallRetired(dc)
 		for _, cid := range deleted {
 			app.removeRecordFromState(cid)
+			delete(app.state.selection, cid)
 		}
 		app.forgetNetSynced(deleted...)
-		app.state.selection = nil
+		if !retired {
+			app.state.selection = nil
+		}
 		if len(deleted) > 0 {
 			// Reload the records: pages fetched while the deletes ran, and
 			// deleted records that were selected but not loaded, leave the
@@ -427,7 +439,7 @@ func (app *Gui) runBatchDelete(dc dirCall, id uint64, records []*dirclient.Recor
 		app.renderFiltersView(g)
 		app.renderStatus(g)
 		app.autoPreviewRecord(g)
-		if len(failures) > 0 {
+		if len(failures) > 0 && !retired {
 			app.showRecordsError(g, batchFailureText(batchDelete, len(records), failures))
 		}
 		return nil
@@ -455,7 +467,9 @@ func (app *Gui) runBatchPublish(dc dirCall, id uint64, kind batchKind, records [
 		}
 		if err != nil {
 			app.renderStatus(g)
-			app.showRecordsError(g, err.Error())
+			if !app.dirCallRetired(dc) {
+				app.showRecordsError(g, err.Error())
+			}
 			return nil
 		}
 		for _, cid := range cids {

@@ -661,7 +661,9 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 		}
 
 		app.g.Update(func(g *gocui.Gui) error {
-			if app.state.client != nil {
+			// A loop stopped by a server switch must not install the old
+			// server's client while the new one connects.
+			if app.state.client != nil || app.state.dirReconnStop != stop || app.state.serverAddr != cfg.ServerAddress {
 				c.Close()
 				return nil
 			}

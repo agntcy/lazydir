@@ -1872,3 +1872,23 @@ func TestNetRecordTrust_HeaderRefreshesWhileSearchReloads(t *testing.T) {
 		t.Errorf("popup kept %v, header %q: want the synced status", app.state.recordTrust == rt, rt.header)
 	}
 }
+
+func TestNetRecordTrust_NodeCopyGone(t *testing.T) {
+	// A popup that fetched from this node says so once the row is no longer
+	// marked synced, instead of showing the node's verdicts under the peer.
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	app.state.net.status = map[string]netSyncEntry{trustCID: {status: netSynced}}
+	rt := networkTrustFromRow(row, app.state.net.status[trustCID], defaultTheme, nil)
+	if rt.peer != "" {
+		t.Fatal("details of a synced row did not come from this node")
+	}
+	app.state.recordTrust = rt
+	app.state.net.status = nil // the local copy was deleted
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt || !strings.Contains(rt.header, netStateNodeCopyGone) || !strings.Contains(rt.header, netStateAskPeer) {
+		t.Errorf("popup kept %v, header %q", app.state.recordTrust == rt, rt.header)
+	}
+}

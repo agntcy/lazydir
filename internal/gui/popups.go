@@ -406,7 +406,7 @@ func (app *Gui) fetchAndCopyJSON(dc dirCall, cid string) {
 	jsonStr, err := dc.client.PullJSON(ctx, cid)
 	if err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
-			if !app.dirCallCurrent(dc) {
+			if !app.dirCallCurrent(dc) || app.dirCallRetired(dc) {
 				return nil
 			}
 			app.state.recordInfoCID = cid
@@ -638,13 +638,20 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 			// popup that fetched nothing says why, and one that fetched
 			// never claims the row has no address to fetch from.
 			state := ""
-			if rt.noFetch {
+			key := netTrustKeyOf(r, st)
+			switch {
+			case rt.noFetch:
 				state = netStateNotFetched
-				if netTrustOrigin(r, st) == originNoAddr {
+				if key.origin == originNoAddr {
 					state = netStateNoAddress
 				}
+			case rt.peer == "" && key.origin != originNode:
+				// The details came from this node's copy, which is gone.
+				state = netStateNodeCopyGone
+				if key.origin == originPeer {
+					state += " " + netStateAskPeer
+				}
 			}
-			key := netTrustKeyOf(r, st)
 			rt.header, rt.syncErr = netTrustHeader(r, st, app.theme, state, rt.peer != "")
 			rt.netKey, rt.matched = &key, r.Matched
 			rt.body = ""
