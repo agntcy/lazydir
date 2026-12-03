@@ -31,7 +31,7 @@ func (p *pageState) reset() {
 // has-more flag replace the previous ones.
 func (p *pageState) addSummaryPage(page *dirclient.SummaryPage) {
 	p.records = append(p.records, page.Records...)
-	p.offset += uint32(len(page.Records)) //nolint:gosec // a page holds at most pageSize records
+	p.offset += uint32(len(page.Records)) //nolint:gosec // a reload reads at most the loaded depth plus one page
 	p.exhausted = !page.HasMore
 	p.total = page.Total
 	p.totalKnown = true

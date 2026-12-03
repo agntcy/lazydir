@@ -1640,3 +1640,104 @@ func TestRecordTrust_FilterClickKeepsPopup(t *testing.T) {
 		t.Error("filter click closed the record trust popup")
 	}
 }
+
+func TestNetRecordTrust_RedrawFollowsRow(t *testing.T) {
+	// A background delete drops a kept row and redraws through
+	// renderRecordsView: the cursor stays on the popup's row.
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	other := dirclient.NetworkResult{CID: "deleted-cid", PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	rt := networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil)
+	app.state.recordTrust = rt
+	third := dirclient.NetworkResult{CID: "third-cid", PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.net.results = []dirclient.NetworkResult{other, row, third}
+	app.state.net.cursor = 1
+	app.state.net.results = []dirclient.NetworkResult{row, third} // "other" deleted
+	app.renderRecordsView(g)
+	if app.state.net.cursor != 0 || app.state.recordTrust != rt {
+		t.Errorf("cursor %d, popup kept %v: want the row followed", app.state.net.cursor, app.state.recordTrust == rt)
+	}
+}
+
+func TestOpenInfoPopup_OtherPanelClearsRecordState(t *testing.T) {
+	// A filter description replacing a record's trust popup leaves no record
+	// state behind, so Records i opens the record instead of closing the
+	// filter popup.
+	app, g, rt := trustPopupGui(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	rt.cancel = cancel
+	app.state.filters.inlineDesc = "skill-1"
+	app.openInfoPopup(g, viewFilters)
+	if app.state.recordInfoCID != "" || app.state.recordTrust != nil || ctx.Err() == nil {
+		t.Errorf("record state kept: cid %q, trust %v", app.state.recordInfoCID, app.state.recordTrust != nil)
+	}
+	if app.state.filters.inlineDesc != "skill-1" {
+		t.Error("the opening panel's own state was cleared")
+	}
+	app.state.recordInfoCID = trustCID
+	app.openInfoPopup(g, viewRecords)
+	if app.state.filters.inlineDesc != "" {
+		t.Error("filter state kept after a Records popup replaced it")
+	}
+	if app.state.recordInfoCID != trustCID {
+		t.Error("the opening panel's own state was cleared")
+	}
+}
+
+func TestListUntilRecord(t *testing.T) {
+	recs := func(cids ...string) []*dirclient.RecordSummary {
+		out := make([]*dirclient.RecordSummary, len(cids))
+		for i, c := range cids {
+			out[i] = &dirclient.RecordSummary{CID: c}
+		}
+		return out
+	}
+	server := recs("a", "b", "c", "d", "e", "f")
+	var calls int
+	fetch := func(offset uint32) (*dirclient.SummaryPage, error) {
+		calls++
+		end := min(int(offset)+2, len(server))
+		return &dirclient.SummaryPage{Records: slices.Clone(server[offset:end]), HasMore: end < len(server), Total: uint32(len(server))}, nil
+	}
+	for _, tc := range []struct {
+		name      string
+		cid       string
+		depth     int
+		wantLen   int
+		wantCalls int
+	}{
+		{"no popup reads one page", "", 6, 2, 1},
+		{"on the first page", "b", 6, 2, 1},
+		{"on a later page", "e", 6, 6, 3},
+		{"beyond the depth", "f", 4, 4, 2},
+		{"not listed", "zz", 100, 6, 3},
+	} {
+		calls = 0
+		page, err := listUntilRecord(fetch, tc.cid, tc.depth)
+		if err != nil || len(page.Records) != tc.wantLen || calls != tc.wantCalls {
+			t.Errorf("%s: err %v, %d records in %d calls; want %d in %d", tc.name, err, len(page.Records), calls, tc.wantLen, tc.wantCalls)
+		}
+		if tc.wantLen == 6 && page.HasMore {
+			t.Errorf("%s: HasMore after the last page", tc.name)
+		}
+	}
+	stuck := func(offset uint32) (*dirclient.SummaryPage, error) {
+		if offset > 0 {
+			return &dirclient.SummaryPage{HasMore: true}, nil
+		}
+		return &dirclient.SummaryPage{Records: recs("a"), HasMore: true}, nil
+	}
+	if page, err := listUntilRecord(stuck, "zz", 100); err != nil || len(page.Records) != 1 {
+		t.Errorf("a server that does not advance: err %v, %d records", err, len(page.Records))
+	}
+	failing := func(offset uint32) (*dirclient.SummaryPage, error) {
+		if offset > 0 {
+			return nil, errors.New("boom")
+		}
+		return &dirclient.SummaryPage{Records: recs("a"), HasMore: true}, nil
+	}
+	if _, err := listUntilRecord(failing, "zz", 100); err == nil {
+		t.Error("a failed later page was not reported")
+	}
+}

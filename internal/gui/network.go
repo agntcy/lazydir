@@ -456,8 +456,8 @@ func (app *Gui) networkTitle() string {
 // The network rows changed, so an open trust popup's row is found again first
 // (D53); cursor moves redraw through renderRecordsView and never follow.
 func (app *Gui) renderNetRecords() {
-	app.followNetTrustRow()
 	if app.g == nil {
+		app.followNetTrustRow()
 		return
 	}
 	app.renderRecordsView(app.g)
@@ -502,7 +502,8 @@ func (app *Gui) renderNetRecordsView(v *gocui.View) {
 }
 
 // followNetTrustRow puts the cursor back on an open trust popup's row after
-// the network rows changed. A row missing for now (a search still loading)
+// the network rows changed. renderRecordsView runs it on every redraw; a hand
+// move closes the popup before it redraws, so the cursor stays where it went. A row missing for now (a search still loading)
 // leaves the cursor where it is; dismissStaleRecordTrust judges it once the
 // results land.
 func (app *Gui) followNetTrustRow() {

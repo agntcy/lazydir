@@ -181,9 +181,19 @@ func (app *Gui) openInfoPopup(g *gocui.Gui, sourcePanel string) {
 	if cv := g.CurrentView(); cv != nil && cv.Name() != viewInfoPopup {
 		app.state.popupPrevView = cv.Name()
 	}
+	// Another panel's popup replaces this one: drop the other panel's popup
+	// state, so its i toggle does not take the new popup for its own. The
+	// panel opening the popup has already filled in its own state.
+	if sourcePanel != viewRecords {
+		app.clearRecordInlineDesc()
+	} else {
+		app.state.recordTrust.stop()
+		app.state.recordTrust = nil // only the record info toggle sets it
+	}
+	if sourcePanel != viewFilters {
+		app.clearInlineDesc()
+	}
 	app.state.infoPopupPanel = sourcePanel
-	app.state.recordTrust.stop()
-	app.state.recordTrust = nil // only the record info toggle sets it
 	ipv.Clear()
 	_ = ipv.SetOrigin(0, 0)
 	ipv.Visible = true

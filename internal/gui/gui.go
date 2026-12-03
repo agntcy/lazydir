@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -854,12 +855,19 @@ func (app *Gui) startQuery(resetCursor bool) {
 		app.renderStatus(app.g)
 	}
 
+	// An open trust popup stays open across the reload: rebuildRecordRows puts
+	// the cursor back on its record when the pages land, and the popup closes
+	// if the record is no longer listed (D53). Its record may sit on a page the
+	// user loaded by scrolling, so the reload reads on until the record turns
+	// up, up to the depth that was loaded plus one page.
+	followCID, followDepth := "", 0
+	if app.trustPopupFollowsLocalRecord() {
+		followCID = app.state.recordTrust.cid
+		followDepth = len(app.state.page.records) + pageSize
+	}
 	app.state.page.reset()
 	app.state.queryGen++
 	app.state.page.loading = true
-	// An open trust popup stays open across the reload: rebuildRecordRows puts
-	// the cursor back on its record when the page lands, and the popup closes
-	// if the record is no longer listed (D53).
 	if resetCursor {
 		app.state.recordCursor = 0
 		// Clear the previous query's rows right away. The silent
@@ -876,7 +884,9 @@ func (app *Gui) startQuery(resetCursor bool) {
 	app.state.cancelLoad = cancel
 
 	go func() {
-		page, err := client.ListSummaries(ctx, queries, uint32(pageSize), 0)
+		page, err := listUntilRecord(func(offset uint32) (*dirclient.SummaryPage, error) {
+			return client.ListSummaries(ctx, queries, uint32(pageSize), offset)
+		}, followCID, followDepth)
 		app.g.Update(func(g *gocui.Gui) error {
 			if ctx.Err() != nil {
 				return nil // superseded by a newer query
@@ -904,6 +914,33 @@ func (app *Gui) startQuery(resetCursor bool) {
 			return nil
 		})
 	}()
+}
+
+// listUntilRecord reads the first page, then further pages while cid is set,
+// not yet read, and more pages remain, until depth records are read. It
+// returns the pages read as one page. A page that adds no records while more
+// remain stops the reading, so a server that does not advance cannot loop.
+func listUntilRecord(fetch func(offset uint32) (*dirclient.SummaryPage, error), cid string, depth int) (*dirclient.SummaryPage, error) {
+	page, err := fetch(0)
+	if err != nil || cid == "" {
+		return page, err
+	}
+	has := func(recs []*dirclient.RecordSummary) bool {
+		return slices.ContainsFunc(recs, func(r *dirclient.RecordSummary) bool { return r != nil && r.CID == cid })
+	}
+	for found := has(page.Records); !found && page.HasMore && len(page.Records) < depth; {
+		next, err := fetch(uint32(len(page.Records))) //nolint:gosec // bounded by depth
+		if err != nil {
+			return nil, err
+		}
+		if len(next.Records) == 0 {
+			break
+		}
+		found = has(next.Records)
+		page.Records = append(page.Records, next.Records...)
+		page.HasMore, page.Total = next.HasMore, next.Total
+	}
+	return page, nil
 }
 
 // showRecordsError opens the Records info popup with a listing error. Must be

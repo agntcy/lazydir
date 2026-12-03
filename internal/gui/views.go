@@ -172,6 +172,9 @@ func (app *Gui) renderRecordsView(g *gocui.Gui) {
 	// The trust popup describes the highlighted record only.
 	defer app.dismissStaleRecordTrust(g)
 	if app.state.browse == browseNetwork {
+		// Every redraw re-anchors an open trust popup's row, whatever changed
+		// the rows: a search, a sync or a background delete.
+		app.followNetTrustRow()
 		app.renderNetRecordsView(v)
 		return
 	}
