@@ -406,7 +406,7 @@ func (app *Gui) fetchAndCopyJSON(dc dirCall, cid string) {
 	jsonStr, err := dc.client.PullJSON(ctx, cid)
 	if err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
-			if !app.dirCallCurrent(dc) || app.dirCallRetired(dc) {
+			if !app.dirCallCurrent(dc) {
 				return nil
 			}
 			app.state.recordInfoCID = cid

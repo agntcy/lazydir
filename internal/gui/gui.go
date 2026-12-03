@@ -506,6 +506,14 @@ func (app *Gui) stopReconnectLoop() {
 	}
 }
 
+// dirHealthCurrent reports whether a health loop's result still belongs on
+// screen: the loop was not stopped and the server not switched while it dialed
+// or refreshed a token, so it must not install the old server's client, report
+// its errors, or start its authentication. Must be called on the GUI goroutine.
+func (app *Gui) dirHealthCurrent(stop chan struct{}, addr string) bool {
+	return app.state.dirReconnStop == stop && app.state.serverAddr == addr
+}
+
 func (app *Gui) dirHealthLoop(stop chan struct{}) {
 	ticker := time.NewTicker(retryInterval)
 	defer ticker.Stop()
@@ -633,6 +641,9 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 			if err != nil || token == "" {
 				// No valid cached token — trigger interactive re-auth.
 				app.g.Update(func(g *gocui.Gui) error {
+					if !app.dirHealthCurrent(stop, cfg.ServerAddress) {
+						return nil
+					}
 					app.state.dirStatus = connFailed
 					app.state.dirError = "OIDC token expired"
 					app.renderDirectory(g)
@@ -648,6 +659,9 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 		c, err := dirclient.Connect(context.Background(), cfg)
 		if err != nil {
 			app.g.Update(func(g *gocui.Gui) error {
+				if !app.dirHealthCurrent(stop, cfg.ServerAddress) {
+					return nil
+				}
 				prev := app.state.dirStatus
 				app.state.dirStatus = connFailed
 				app.state.dirError = err.Error()
@@ -661,9 +675,7 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 		}
 
 		app.g.Update(func(g *gocui.Gui) error {
-			// A loop stopped by a server switch must not install the old
-			// server's client while the new one connects.
-			if app.state.client != nil || app.state.dirReconnStop != stop || app.state.serverAddr != cfg.ServerAddress {
+			if app.state.client != nil || !app.dirHealthCurrent(stop, cfg.ServerAddress) {
 				c.Close()
 				return nil
 			}

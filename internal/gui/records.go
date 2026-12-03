@@ -356,7 +356,7 @@ func (app *Gui) cancelSync() {
 func (app *Gui) deleteRecord(dc dirCall, cid string) {
 	err := dc.client.Delete(context.Background(), cid)
 	app.g.Update(func(g *gocui.Gui) error {
-		if !app.dirCallCurrent(dc) || err != nil && app.dirCallRetired(dc) {
+		if !app.dirCallCurrent(dc) {
 			return nil
 		}
 		if err != nil {
@@ -369,12 +369,14 @@ func (app *Gui) deleteRecord(dc dirCall, cid string) {
 		}
 		// A reload in flight may already hold the record on a page it has
 		// read: start it over, keeping its depth, so it cannot bring the
-		// record back.
+		// record back. The rows are empty by now (the reload cleared the
+		// pages), so the restart resets the cursor and moves Preview when it
+		// lands; an open trust popup still pulls the cursor to its record.
 		reloading := app.state.page.loading && app.state.page.offset == 0
 		app.removeRecordFromState(cid)
 		app.forgetNetSynced(cid)
 		if reloading {
-			app.startQuery(false)
+			app.startQuery(true)
 		}
 		// The deleted record may have carried the last instance of some
 		// filter values; refetch so they drop out of the pick-lists.
@@ -497,7 +499,7 @@ func (app *Gui) recordUnpublish(g *gocui.Gui, v *gocui.View) error {
 func (app *Gui) publishRecord(dc dirCall, cid string) {
 	err := dc.client.Publish(context.Background(), []string{cid})
 	app.g.Update(func(g *gocui.Gui) error {
-		if !app.dirCallCurrent(dc) || err != nil && app.dirCallRetired(dc) {
+		if !app.dirCallCurrent(dc) {
 			return nil
 		}
 		if err != nil {
@@ -520,7 +522,7 @@ func (app *Gui) publishRecord(dc dirCall, cid string) {
 func (app *Gui) unpublishRecord(dc dirCall, cid string) {
 	err := dc.client.Unpublish(context.Background(), []string{cid})
 	app.g.Update(func(g *gocui.Gui) error {
-		if !app.dirCallCurrent(dc) || err != nil && app.dirCallRetired(dc) {
+		if !app.dirCallCurrent(dc) {
 			return nil
 		}
 		if err != nil {

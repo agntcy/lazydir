@@ -439,3 +439,19 @@ func TestRowScroll(t *testing.T) {
 		})
 	}
 }
+
+func TestDirHealthCurrent(t *testing.T) {
+	app := &Gui{}
+	stop := make(chan struct{})
+	app.state.dirReconnStop, app.state.serverAddr = stop, "a:8888"
+	if !app.dirHealthCurrent(stop, "a:8888") {
+		t.Fatal("the running loop is not current")
+	}
+	if app.dirHealthCurrent(make(chan struct{}), "a:8888") {
+		t.Error("a stopped loop is current")
+	}
+	app.state.serverAddr = "b:8888" // switched while the loop dialed
+	if app.dirHealthCurrent(stop, "a:8888") {
+		t.Error("a loop for the old server is current")
+	}
+}
