@@ -855,6 +855,7 @@ func (app *Gui) startQuery(resetCursor bool) {
 		app.renderStatus(app.g)
 	}
 
+	followed := app.state.recordTrust
 	followCID, followDepth := app.reloadFollow(pageSize)
 	app.state.page.reset()
 	app.state.queryGen++
@@ -881,6 +882,9 @@ func (app *Gui) startQuery(resetCursor bool) {
 		app.g.Update(func(g *gocui.Gui) error {
 			if ctx.Err() != nil {
 				return nil // superseded by a newer query
+			}
+			if followCID != "" && app.state.recordTrust == followed {
+				followed.depth = 0 // the pages that land now are the loaded depth
 			}
 			app.state.page.loading = false
 			if err != nil {
@@ -913,7 +917,7 @@ func (app *Gui) startQuery(resetCursor bool) {
 // when the pages land, and the popup closes if the record is no longer listed
 // (D53). Its record may sit on a page the user loaded by scrolling, so the
 // reload reads on until the record turns up, up to the depth that was loaded
-// plus one page. The popup keeps the deepest load it has seen, so a reload
+// plus one page. The popup keeps that depth until a reload lands, so a reload
 // that supersedes another, which already cleared the pages, still reads that
 // deep. Must be called on the GUI goroutine, before the pages are reset.
 func (app *Gui) reloadFollow(pageSize int) (cid string, depth int) {

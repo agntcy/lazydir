@@ -530,6 +530,11 @@ func (app *Gui) unpublishRecord(cid string) {
 // stale sync-status overlay entry, then rebuilds the flat display rows so the
 // deleted record disappears immediately without a refetch.
 func (app *Gui) removeRecordFromState(cid string) {
+	// A deleted record's trust popup closes now, before a reload would go
+	// looking for the record (D53).
+	if rt := app.state.recordTrust; rt != nil && rt.netKey == nil && rt.cid == cid {
+		app.dismissRecordTrust(app.g)
+	}
 	app.state.page.removeRecord(cid)
 	delete(app.state.syncStatus, cid)
 	app.rebuildRecordRows()

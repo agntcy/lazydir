@@ -254,8 +254,10 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 		if ref.GetType() != typ {
 			continue
 		}
+		// An empty payload would decode to a default report, whose is_safe
+		// reads false: it carries no verdict, so it counts as unreadable.
 		var r securityv1.ScanReport
-		if r.UnmarshalReferrer(ref) != nil {
+		if len(ref.GetData().GetFields()) == 0 || r.UnmarshalReferrer(ref) != nil {
 			keepNewest(&out, ScanReport{Unreadable: true})
 			continue
 		}

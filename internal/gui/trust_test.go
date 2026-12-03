@@ -1773,3 +1773,26 @@ func TestReloadFollow_KeepsDepthAcrossSupersededReloads(t *testing.T) {
 		t.Error("followed with no popup open")
 	}
 }
+
+func TestRecordTrust_DeletingItsRecordCloses(t *testing.T) {
+	// Deleting the popup's own record closes it before the reload, which
+	// would otherwise read pages looking for it.
+	app, g, rt := trustPopupGui(t)
+	app.state.browse = browseLocal
+	other := &dirclient.RecordSummary{CID: "kept-cid"}
+	app.state.page.records = []*dirclient.RecordSummary{{CID: rt.cid}, other}
+	app.removeRecordFromState(other.CID)
+	if app.state.recordTrust != rt {
+		t.Fatal("deleting another record closed the popup")
+	}
+	app.removeRecordFromState(rt.cid)
+	if app.state.recordTrust != nil {
+		t.Error("popup still open on its deleted record")
+	}
+	if cid, _ := app.reloadFollow(50); cid != "" {
+		t.Errorf("a reload follows the deleted record %q", cid)
+	}
+	if ipv, _ := g.View(viewInfoPopup); ipv.Visible {
+		t.Error("popup view still visible")
+	}
+}

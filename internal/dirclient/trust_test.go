@@ -306,7 +306,8 @@ func TestTrustSource_ScanReports(t *testing.T) {
 	reports := []*corev1.RecordReferrer{
 		ref(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_MCP, IsSafe: true}),
 		ref(&securityv1.ScanReport{ScannerType: securityv1.ScannerType_SCANNER_TYPE_SKILL, IsSafe: false}),
-		{Type: corev1.ScanReportReferrerType, Data: nil}, // does not decode as a scan report
+		{Type: corev1.ScanReportReferrerType, Data: nil},                // does not decode as a scan report
+		{Type: corev1.ScanReportReferrerType, Data: &structpb.Struct{}}, // decodes, but carries no verdict
 	}
 	src := newFakeTrustSource(t, &fakeSign{}, &fakeStore{referrers: func(req *storev1.PullReferrerRequest) []*corev1.RecordReferrer {
 		if req.GetReferrerType() != corev1.ScanReportReferrerType || req.GetRecordRef().GetCid() != testCID {
@@ -320,7 +321,7 @@ func TestTrustSource_ScanReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := got.Reports
-	if !got.Complete || len(r) != 3 || r[0].Scanner != "mcp" || !r[0].Safe || r[1].Scanner != "skill" || r[1].Safe || !r[2].Unreadable {
+	if !got.Complete || len(r) != 4 || r[0].Scanner != "mcp" || !r[0].Safe || r[1].Scanner != "skill" || r[1].Safe || !r[2].Unreadable || !r[3].Unreadable {
 		t.Errorf("result = %+v", got)
 	}
 }
