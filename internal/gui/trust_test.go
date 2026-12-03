@@ -1892,3 +1892,27 @@ func TestNetRecordTrust_NodeCopyGone(t *testing.T) {
 		t.Errorf("popup kept %v, header %q", app.state.recordTrust == rt, rt.header)
 	}
 }
+
+func TestRemoveRecordFromState_DuringReloadKeepsRows(t *testing.T) {
+	// A delete that lands while a reload has cleared the pages drops only its
+	// row: the rest stay on screen, so the cursor and Preview have a record.
+	app := &Gui{}
+	for _, c := range []string{"a", "b", "c"} {
+		app.state.page.records = append(app.state.page.records, &dirclient.RecordSummary{CID: c})
+	}
+	app.rebuildRecordRows()
+	app.state.recordCursor = 2 // on "c"
+	app.state.page.reset()
+	app.state.page.loading = true
+	app.removeRecordFromState("a")
+	if n := len(app.state.recordDisplayRows); n != 2 {
+		t.Fatalf("%d rows, want 2", n)
+	}
+	if cid := app.cursorRecordCID(); cid != "c" {
+		t.Errorf("cursor on %q, want c", cid)
+	}
+	app.removeRecordFromState("c")
+	if cid := app.cursorRecordCID(); cid != "b" {
+		t.Errorf("cursor on %q after its row went, want b", cid)
+	}
+}

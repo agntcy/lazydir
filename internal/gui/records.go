@@ -6,6 +6,7 @@ package gui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -369,14 +370,12 @@ func (app *Gui) deleteRecord(dc dirCall, cid string) {
 		}
 		// A reload in flight may already hold the record on a page it has
 		// read: start it over, keeping its depth, so it cannot bring the
-		// record back. The rows are empty by now (the reload cleared the
-		// pages), so the restart resets the cursor and moves Preview when it
-		// lands; an open trust popup still pulls the cursor to its record.
+		// record back. The rows stay on screen meanwhile.
 		reloading := app.state.page.loading && app.state.page.offset == 0
 		app.removeRecordFromState(cid)
 		app.forgetNetSynced(cid)
 		if reloading {
-			app.startQuery(true)
+			app.startQuery(false)
 		}
 		// The deleted record may have carried the last instance of some
 		// filter values; refetch so they drop out of the pick-lists.
@@ -550,7 +549,31 @@ func (app *Gui) removeRecordFromState(cid string) {
 	}
 	app.state.page.removeRecord(cid)
 	delete(app.state.syncStatus, cid)
+	if app.state.page.loading && len(app.state.page.records) == 0 {
+		// A reload cleared the pages but keeps the rows on screen until it
+		// lands: drop the row in place instead of rebuilding from no pages,
+		// so the list, the cursor and Preview stay on the remaining rows.
+		app.removeDisplayRow(cid)
+		return
+	}
 	app.rebuildRecordRows()
+}
+
+// removeDisplayRow drops cid's row from the rows on screen, keeping the
+// cursor on the row it was on, or on the row that moved into its place.
+func (app *Gui) removeDisplayRow(cid string) {
+	rows := app.state.recordDisplayRows
+	for i, row := range rows {
+		if row.record == nil || row.record.CID != cid {
+			continue
+		}
+		app.state.recordDisplayRows = slices.Delete(rows, i, i+1)
+		if app.state.recordCursor > i {
+			app.state.recordCursor--
+		}
+		break
+	}
+	app.state.recordCursor = min(app.state.recordCursor, max(len(app.state.recordDisplayRows)-1, 0))
 }
 
 func removeRecordByCID(records []*dirclient.RecordSummary, cid string) []*dirclient.RecordSummary {

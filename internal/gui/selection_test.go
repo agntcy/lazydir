@@ -139,7 +139,7 @@ func TestDirCallCurrent(t *testing.T) {
 		t.Error("a new client for the same selection dropped the result")
 	}
 	if !app.dirCallRetired(call) {
-		t.Error("a replaced client is not reported retired, so its failures would show")
+		t.Error("a replaced client is not reported retired, so a batch would clear its failed records")
 	}
 	app.state.dirGen++ // connectToDirectory: a server switch
 	if app.dirCallCurrent(call) {

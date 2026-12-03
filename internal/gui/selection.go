@@ -422,7 +422,7 @@ func (app *Gui) runBatchDelete(dc dirCall, id uint64, records []*dirclient.Recor
 			delete(app.state.selection, cid)
 		}
 		app.forgetNetSynced(deleted...)
-		if !retired || len(failures) == 0 {
+		if !retired || len(app.state.selection) == 0 {
 			app.state.selection = nil
 		}
 		if len(deleted) > 0 {
