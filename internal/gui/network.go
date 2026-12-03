@@ -1015,9 +1015,10 @@ func netTrustOrigin(r dirclient.NetworkResult, st netSyncEntry) trustOrigin {
 	}
 }
 
-// netTrustKey is where a network row's trust details come from: the origin,
-// the peer, and the sync error shown with them. A change means the open
-// popup describes another source.
+// netTrustKey holds the network row fields a trust popup's header shows: the
+// origin, the sync status, the peer's address and ID, and the sync error. A
+// change refreshes the header in place; the fetched sections stay as opened
+// (D53).
 type netTrustKey struct {
 	origin          trustOrigin
 	status          netSyncStatus

@@ -127,12 +127,20 @@ func TestResetSelectionForServerSwitch(t *testing.T) {
 	}
 }
 
-func TestBatchClientCurrent(t *testing.T) {
-	old, current := &dirclient.Client{}, &dirclient.Client{}
+func TestDirCallCurrent(t *testing.T) {
 	app := &Gui{}
-	app.state.client = current
-	if !app.batchClientCurrent(current) || app.batchClientCurrent(old) {
-		t.Fatal("batchClientCurrent must match only the connected client")
+	if _, ok := app.newDirCall(); ok {
+		t.Fatal("bound an action with no client")
+	}
+	app.state.client = &dirclient.Client{}
+	call, _ := app.newDirCall()
+	app.state.client = &dirclient.Client{} // a token refresh or reconnect
+	if !app.dirCallCurrent(call) {
+		t.Error("a new client for the same selection dropped the result")
+	}
+	app.state.dirGen++ // connectToDirectory: a server switch
+	if app.dirCallCurrent(call) {
+		t.Error("a result from before the server switch still applies")
 	}
 }
 

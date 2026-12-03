@@ -299,8 +299,8 @@ func (app *Gui) recordDelete(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Delete record", body, func() {
-		if client := app.state.client; client != nil {
-			go app.deleteRecord(client, cid)
+		if call, ok := app.newDirCall(); ok {
+			go app.deleteRecord(call, cid)
 		}
 	})
 	return nil
@@ -350,13 +350,13 @@ func (app *Gui) cancelSync() {
 	}
 }
 
-// deleteRecord deletes cid on client, the server current when the user
-// confirmed. A result that lands after a server switch is dropped, so it
-// cannot change the new server's rows or popup.
-func (app *Gui) deleteRecord(client *dirclient.Client, cid string) {
-	err := client.Delete(context.Background(), cid)
+// deleteRecord deletes cid on the server selected when the user confirmed.
+// A result that lands after a server switch is dropped, so it cannot change
+// the new server's rows or popup.
+func (app *Gui) deleteRecord(dc dirCall, cid string) {
+	err := dc.client.Delete(context.Background(), cid)
 	app.g.Update(func(g *gocui.Gui) error {
-		if !app.batchClientCurrent(client) {
+		if !app.dirCallCurrent(dc) {
 			return nil
 		}
 		if err != nil {
@@ -444,7 +444,9 @@ func (app *Gui) recordPublish(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Publish record", body, func() {
-		go app.publishRecord(cid)
+		if call, ok := app.newDirCall(); ok {
+			go app.publishRecord(call, cid)
+		}
 	})
 	return nil
 }
@@ -475,21 +477,22 @@ func (app *Gui) recordUnpublish(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Unpublish record", body, func() {
-		go app.unpublishRecord(cid)
+		if call, ok := app.newDirCall(); ok {
+			go app.unpublishRecord(call, cid)
+		}
 	})
 	return nil
 }
 
 // publishRecord calls the Publish RPC in the background and flips the record's
 // Published flag on success. On failure it shows the error in the info popup.
-func (app *Gui) publishRecord(cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-
-	err := client.Publish(context.Background(), []string{cid})
+// A result that lands after a server switch is dropped.
+func (app *Gui) publishRecord(dc dirCall, cid string) {
+	err := dc.client.Publish(context.Background(), []string{cid})
 	app.g.Update(func(g *gocui.Gui) error {
+		if !app.dirCallCurrent(dc) {
+			return nil
+		}
 		if err != nil {
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = err.Error()
@@ -506,15 +509,13 @@ func (app *Gui) publishRecord(cid string) {
 
 // unpublishRecord calls the Unpublish RPC in the background and clears the
 // record's Published flag on success. On failure it shows the error in the
-// info popup.
-func (app *Gui) unpublishRecord(cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-
-	err := client.Unpublish(context.Background(), []string{cid})
+// info popup. A result that lands after a server switch is dropped.
+func (app *Gui) unpublishRecord(dc dirCall, cid string) {
+	err := dc.client.Unpublish(context.Background(), []string{cid})
 	app.g.Update(func(g *gocui.Gui) error {
+		if !app.dirCallCurrent(dc) {
+			return nil
+		}
 		if err != nil {
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = err.Error()

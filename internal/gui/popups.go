@@ -393,14 +393,22 @@ func (app *Gui) doCopyRecordJSON() {
 	if r == nil || r.CID == "" {
 		return
 	}
-	go app.fetchAndCopyJSON(r.CID)
+	if call, ok := app.newDirCall(); ok {
+		go app.fetchAndCopyJSON(call, r.CID)
+	}
 }
 
-func (app *Gui) fetchAndCopyJSON(cid string) {
+// fetchAndCopyJSON pulls cid's JSON from the server selected when y was
+// pressed and copies it. A failure that lands after a server switch is
+// dropped.
+func (app *Gui) fetchAndCopyJSON(dc dirCall, cid string) {
 	ctx := context.Background()
-	jsonStr, err := app.state.client.PullJSON(ctx, cid)
+	jsonStr, err := dc.client.PullJSON(ctx, cid)
 	if err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
+			if !app.dirCallCurrent(dc) {
+				return nil
+			}
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = "Failed to fetch record: " + err.Error()
 			app.state.recordInfoError = true
@@ -412,6 +420,9 @@ func (app *Gui) fetchAndCopyJSON(cid string) {
 	}
 	if err := writeClipboard(jsonStr); err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
+			if !app.dirCallCurrent(dc) {
+				return nil
+			}
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = "Failed to copy: " + err.Error()
 			app.state.recordInfoError = true
@@ -602,13 +613,15 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 	if rt == nil {
 		return
 	}
-	if rt.netKey != nil && app.state.net.loading {
-		return // the search reloads: judge the row once its results land
-	}
-	if rt.netKey == nil && app.state.page.loading && len(app.state.recordDisplayRows) == 0 {
-		return // the list reloads: rebuildRecordRows finds the record when the page lands
-	}
 	if app.cursorRecordCID() != rt.cid {
+		// A reload may not have brought the record back yet: wait for it. A
+		// row still on screen refreshes below even while a reload runs.
+		if rt.netKey != nil && app.state.net.loading {
+			return // the search reloads: judge the row once its results land
+		}
+		if rt.netKey == nil && app.state.page.loading && len(app.state.recordDisplayRows) == 0 {
+			return // the list reloads: rebuildRecordRows finds the record when the page lands
+		}
 		app.dismissRecordTrust(g)
 		return
 	}

@@ -93,6 +93,7 @@ type appState struct {
 	dirError         string
 	dirLastCfg       *dirclient.Config
 	client           *dirclient.Client
+	dirGen           uint64 // counts directory selections; see dirCall
 	dirReconnStop    chan struct{}
 
 	// Local daemon. daemonStarting is set while a daemon lazydir started is
@@ -855,8 +856,18 @@ func (app *Gui) startQuery(resetCursor bool) {
 		app.renderStatus(app.g)
 	}
 
-	followCID, followDepth := app.reloadFollow(pageSize)
+	// An open trust popup stays open across the reload: rebuildRecordRows puts
+	// the cursor back on its record when the pages land, and the popup closes
+	// if the record is no longer listed (D53). Its record may sit on a page the
+	// user loaded by scrolling, so the reload reads on until the record turns
+	// up, up to the loaded depth plus one page (D56).
+	depth := app.reloadDepth()
+	followCID := ""
+	if app.trustPopupFollowsLocalRecord() {
+		followCID = app.state.recordTrust.cid
+	}
 	app.state.page.reset()
+	app.state.page.loadedDepth = depth
 	app.state.queryGen++
 	app.state.page.loading = true
 	if resetCursor {
@@ -877,17 +888,17 @@ func (app *Gui) startQuery(resetCursor bool) {
 	go func() {
 		page, err := listUntilRecord(func(limit, offset uint32) (*dirclient.SummaryPage, error) {
 			return client.ListSummaries(ctx, queries, limit, offset)
-		}, pageSize, followCID, followDepth)
+		}, pageSize, followCID, depth+pageSize)
 		app.g.Update(func(g *gocui.Gui) error {
 			if ctx.Err() != nil {
 				return nil // superseded by a newer query
 			}
 			if err == nil && app.reloadMissedPopup(followCID, page) {
-				app.startQuery(false)
+				app.startQuery(false) // still loading: keeps loadedDepth
 				return nil
 			}
-			app.finishReloadFollow(followCID)
 			app.state.page.loading = false
+			app.state.page.loadedDepth = 0 // the pages landing now are the loaded depth
 			if err != nil {
 				// Surface the failure in a Records popup, so it is not
 				// mistaken for an empty result, and start the
@@ -912,31 +923,18 @@ func (app *Gui) startQuery(resetCursor bool) {
 	}()
 }
 
-// reloadFollow returns the record a reload must read through and how deep it
-// may read, or "" when no trust popup follows a local record. The popup stays
-// open across the reload: rebuildRecordRows puts the cursor back on its record
-// when the pages land, and the popup closes if the record is no longer listed
-// (D53). Its record may sit on a page the user loaded by scrolling, so the
-// reload reads on until the record turns up, up to the depth that was loaded
-// plus one page. The popup keeps that depth until a reload lands, so a reload
-// that supersedes another, which already cleared the pages, still reads that
-// deep. Must be called on the GUI goroutine, before the pages are reset.
-func (app *Gui) reloadFollow(pageSize int) (cid string, depth int) {
-	if !app.trustPopupFollowsLocalRecord() {
-		return "", 0
+// reloadDepth is how many records a reload must be able to read through to
+// follow an open trust popup: the records loaded by scrolling, or still on
+// screen during a silent reload. A reload that supersedes another, which has
+// already cleared the pages, or a delete that rebuilt the rows meanwhile,
+// keeps the depth the first one recorded. Must be called on the GUI
+// goroutine, before the pages are reset.
+func (app *Gui) reloadDepth() int {
+	d := max(len(app.state.page.records), len(app.state.recordDisplayRows))
+	if app.state.page.loading {
+		d = max(d, app.state.page.loadedDepth)
 	}
-	rt := app.state.recordTrust
-	rt.depth = max(rt.depth, len(app.state.page.records), len(app.state.recordDisplayRows))
-	return rt.cid, rt.depth + pageSize
-}
-
-// finishReloadFollow ends the depth kept for superseded reloads once the
-// reload that followed cid lands: the pages it brings are the loaded depth
-// from now on. Must be called on the GUI goroutine.
-func (app *Gui) finishReloadFollow(cid string) {
-	if cid != "" && app.trustPopupFollowsLocalRecord() && app.state.recordTrust.cid == cid {
-		app.state.recordTrust.depth = 0
-	}
+	return d
 }
 
 // reloadMissedPopup reports whether a trust popup opened while the reload was

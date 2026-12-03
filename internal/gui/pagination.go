@@ -14,6 +14,9 @@ type pageState struct {
 	offset     uint32                     // next offset to request
 	exhausted  bool                       // no further pages
 	loading    bool                       // a page fetch is in flight
+	// loadedDepth is the records a reload in flight must read through to
+	// follow an open trust popup; 0 once a reload lands (see reloadDepth).
+	loadedDepth int
 }
 
 // reset clears all accumulated state for a new query (filter/search change).
@@ -24,6 +27,7 @@ func (p *pageState) reset() {
 	p.offset = 0
 	p.exhausted = false
 	p.loading = false
+	p.loadedDepth = 0
 }
 
 // addSummaryPage applies one ListRecordSummaries page: its records are

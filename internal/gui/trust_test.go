@@ -1752,28 +1752,6 @@ func TestListUntilRecord(t *testing.T) {
 	}
 }
 
-func TestReloadFollow_KeepsDepthAcrossSupersededReloads(t *testing.T) {
-	app, _, rt := trustPopupGui(t)
-	app.state.browse = browseLocal
-	rt.summary = &dirclient.RecordSummary{CID: rt.cid}
-	for range 120 {
-		app.state.page.records = append(app.state.page.records, &dirclient.RecordSummary{CID: "x"})
-	}
-	if cid, depth := app.reloadFollow(50); cid != rt.cid || depth != 170 {
-		t.Fatalf("first reload: %q, depth %d; want %q, 170", cid, depth, rt.cid)
-	}
-	// The first reload cleared the pages; a second one supersedes it.
-	app.state.page.reset()
-	app.state.recordDisplayRows = nil
-	if _, depth := app.reloadFollow(50); depth != 170 {
-		t.Errorf("superseding reload: depth %d, want 170", depth)
-	}
-	app.state.recordTrust = nil
-	if cid, _ := app.reloadFollow(50); cid != "" {
-		t.Error("followed with no popup open")
-	}
-}
-
 func TestRecordTrust_DeletingItsRecordCloses(t *testing.T) {
 	// Deleting the popup's own record closes it before the reload, which
 	// would otherwise read pages looking for it.
@@ -1789,30 +1767,11 @@ func TestRecordTrust_DeletingItsRecordCloses(t *testing.T) {
 	if app.state.recordTrust != nil {
 		t.Error("popup still open on its deleted record")
 	}
-	if cid, _ := app.reloadFollow(50); cid != "" {
-		t.Errorf("a reload follows the deleted record %q", cid)
+	if app.trustPopupFollowsLocalRecord() {
+		t.Error("a reload follows the deleted record")
 	}
 	if ipv, _ := g.View(viewInfoPopup); ipv.Visible {
 		t.Error("popup view still visible")
-	}
-}
-
-func TestReloadFollow_DepthEndsWhenReloadLands(t *testing.T) {
-	app, _, rt := trustPopupGui(t)
-	app.state.browse = browseLocal
-	for range 120 {
-		app.state.page.records = append(app.state.page.records, &dirclient.RecordSummary{CID: "x"})
-	}
-	cid, _ := app.reloadFollow(50)
-	app.finishReloadFollow("another-popup")
-	if rt.depth != 120 {
-		t.Fatalf("another popup's reload ended this one's depth: %d", rt.depth)
-	}
-	app.finishReloadFollow(cid)
-	app.state.page.records = []*dirclient.RecordSummary{{CID: rt.cid}}
-	app.rebuildRecordRows()
-	if _, depth := app.reloadFollow(50); depth != 51 {
-		t.Errorf("after the reload landed: depth %d, want 51", depth)
 	}
 }
 
@@ -1862,5 +1821,54 @@ func TestNetTrustHeader_SyncStatus(t *testing.T) {
 	}
 	if netTrustKeyOf(row, netSyncEntry{}) == netTrustKeyOf(row, netSyncEntry{status: netSyncing}) {
 		t.Error("starting a sync does not change the key, so the header is not refreshed")
+	}
+}
+
+func TestReloadDepth(t *testing.T) {
+	app := &Gui{}
+	rows := func(n int) []*dirclient.RecordSummary {
+		out := make([]*dirclient.RecordSummary, n)
+		for i := range out {
+			out[i] = &dirclient.RecordSummary{CID: fmt.Sprint(i)}
+		}
+		return out
+	}
+	app.state.page.records = rows(120)
+	if d := app.reloadDepth(); d != 120 {
+		t.Fatalf("loaded pages: depth %d, want 120", d)
+	}
+	// startQuery records the depth, then a reload is in flight with the
+	// pages cleared and the rows on screen.
+	app.state.page.reset()
+	app.state.page.loadedDepth, app.state.page.loading = 120, true
+	app.state.page.records = nil
+	app.rebuildRecordRows() // a delete meanwhile rebuilt the rows from no pages
+	if d := app.reloadDepth(); d != 120 {
+		t.Errorf("superseding reload after the rows collapsed: depth %d, want 120", d)
+	}
+	// The reload landed with one page: that is the depth from now on.
+	app.state.page.loading, app.state.page.loadedDepth = false, 0
+	app.state.page.records = rows(50)
+	app.rebuildRecordRows()
+	if d := app.reloadDepth(); d != 50 {
+		t.Errorf("after the reload landed: depth %d, want 50", d)
+	}
+}
+
+func TestNetRecordTrust_HeaderRefreshesWhileSearchReloads(t *testing.T) {
+	// A sync that finishes while a search reloads updates the popup of a
+	// row still on screen.
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	app.state.net.status = map[string]netSyncEntry{trustCID: {status: netSyncing}}
+	rt := networkTrustFromRow(row, app.state.net.status[trustCID], defaultTheme, nil)
+	app.state.recordTrust = rt
+	app.state.net.loading = true
+	app.state.net.status[trustCID] = netSyncEntry{status: netSynced}
+	app.dismissStaleRecordTrust(g)
+	if app.state.recordTrust != rt || !strings.Contains(rt.header, netStatusSynced) {
+		t.Errorf("popup kept %v, header %q: want the synced status", app.state.recordTrust == rt, rt.header)
 	}
 }

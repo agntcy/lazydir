@@ -52,7 +52,6 @@ type recordTrust struct {
 	netKey  *netTrustKey             // network rows: the source the details came from; nil for local rows
 	matched []dirclient.NetworkQuery // network rows: the search matches shown in the header
 	body    string                   // formatRecordTrust's output, cached for layout passes; "" when stale
-	depth   int                      // local rows: records loaded before a reload still in flight, for the next reload to read through
 	sigs    section[*dirclient.SignatureStatus]
 	scans   section[dirclient.ScanResult]
 	ident   section[*dirclient.IdentityStatus]
