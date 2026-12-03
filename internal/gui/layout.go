@@ -216,6 +216,12 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 
 	// ── Popups — positioned in the preview (right) column ────────────────
 
+	// The trust popup describes the highlighted record only. Checking on every
+	// layout pass, not only where the Records view redraws, covers every path
+	// that moves the cursor or changes the rows; checking before the popup is
+	// sized and the Preview dimmed lets this pass draw the result.
+	g.dismissStaleRecordTrust(gui)
+
 	// Info popup — sized to content, positioned in the right column.
 	ipX0, ipY0, ipX1, ipY1 := 0, -10, 10, -1
 	if ipv, _ := gui.View(viewInfoPopup); ipv != nil && ipv.Visible {
@@ -387,11 +393,6 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 		}
 		g.syncHighlight(gui, viewDirectory)
 	}
-
-	// The trust popup describes the highlighted record only. Checking on every
-	// layout pass, not only where the Records view redraws, covers every path
-	// that moves the cursor or changes the rows.
-	g.dismissStaleRecordTrust(gui)
 
 	return nil
 }

@@ -37,6 +37,7 @@ const (
 	netStateFetching    = "Fetching from peer…"
 	netStateUnreachable = noticePeerUnreachable + "\nS sync it into this node"
 	netStateNoAddress   = noticeNoDirAddr
+	netStateNotFetched  = "Trust details were not available when record info opened. Close and reopen it (i) to fetch them."
 	// netStateReportedByPeer labels trust details fetched from the announcing
 	// peer, formatted with its peer ID.
 	netStateReportedByPeer = "(reported by peer %s, not verified here)"
@@ -452,7 +453,10 @@ func (app *Gui) networkTitle() string {
 
 // renderNetRecords redraws the Records panel and the options bar, whose
 // selected count follows the network selection, when the GUI is running.
+// The network rows changed, so an open trust popup's row is found again first
+// (D53); cursor moves redraw through renderRecordsView and never follow.
 func (app *Gui) renderNetRecords() {
+	app.followNetTrustRow()
 	if app.g == nil {
 		return
 	}
@@ -472,15 +476,6 @@ func (app *Gui) writeNetRecords(w io.Writer, viewW int) int {
 			fmt.Fprintf(w, "%s%s%s%s\n", strings.Repeat(" ", rowGutterWidth), app.theme.Color10, ns.notice, app.theme.Reset)
 		}
 		return 0
-	}
-	if rt := app.state.recordTrust; rt != nil && rt.netKey != nil {
-		// An open trust popup stays tied to its row across a reload (D53).
-		for i, r := range rows {
-			if r.CID == rt.cid {
-				ns.cursor = i
-				break
-			}
-		}
 	}
 	ns.cursor = min(max(ns.cursor, 0), len(rows)-1)
 	total := len(app.networkQueries())
@@ -506,20 +501,41 @@ func (app *Gui) renderNetRecordsView(v *gocui.View) {
 	}
 }
 
-func (app *Gui) netRecordCursorUp(g *gocui.Gui) {
-	if app.state.net.cursor > 0 {
-		app.state.net.cursor--
-		app.renderRecordsView(g)
-		app.autoPreviewRecord(g)
+// followNetTrustRow puts the cursor back on an open trust popup's row after
+// the network rows changed. A row missing for now (a search still loading)
+// leaves the cursor where it is; dismissStaleRecordTrust judges it once the
+// results land.
+func (app *Gui) followNetTrustRow() {
+	rt := app.state.recordTrust
+	if rt == nil || rt.netKey == nil {
+		return
+	}
+	for i, r := range app.netRecordRows() {
+		if r.CID == rt.cid {
+			app.state.net.cursor = i
+			return
+		}
 	}
 }
 
-func (app *Gui) netRecordCursorDown(g *gocui.Gui) {
-	if app.state.net.cursor < len(app.netRecordRows())-1 {
-		app.state.net.cursor++
-		app.renderRecordsView(g)
-		app.autoPreviewRecord(g)
+func (app *Gui) netRecordCursorUp(g *gocui.Gui) { app.moveNetRecordCursor(g, app.state.net.cursor-1) }
+
+func (app *Gui) netRecordCursorDown(g *gocui.Gui) { app.moveNetRecordCursor(g, app.state.net.cursor+1) }
+
+// moveNetRecordCursor moves the network cursor by hand. Moving off an open
+// trust popup's row closes the popup (D53), also while a search reloads, when
+// dismissStaleRecordTrust waits for the results.
+func (app *Gui) moveNetRecordCursor(g *gocui.Gui, next int) {
+	rows := app.netRecordRows()
+	if next < 0 || next >= len(rows) || next == app.state.net.cursor {
+		return
 	}
+	if rt := app.state.recordTrust; rt != nil && rt.netKey != nil && rows[next].CID != rt.cid {
+		app.dismissRecordTrust(g)
+	}
+	app.state.net.cursor = next
+	app.renderRecordsView(g)
+	app.autoPreviewRecord(g)
 }
 
 // netCursorRow returns the network row under the cursor.
@@ -1061,11 +1077,7 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 	if origin == originNoAddr {
 		state = netStateNoAddress
 	}
-	rt.header = networkInfoText(r, t, state)
-	if st.status == netFailed {
-		rt.syncErr = st.err // raw: only errorText reads it, for the clipboard
-		rt.header = t.Color6 + plainText(st.err) + t.Reset + "\n\n" + rt.header
-	}
+	rt.header, rt.syncErr = netTrustHeader(r, st, t, state)
 	switch origin {
 	case originNoAddr:
 		rt.noFetch = true
@@ -1083,6 +1095,17 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 		}
 	}
 	return rt
+}
+
+// netTrustHeader is a network trust popup's header for row r: its sync error
+// in red when the sync failed, then the row info with the state line. syncErr
+// is the raw error, which only errorText reads, for the clipboard.
+func netTrustHeader(r dirclient.NetworkResult, st netSyncEntry, t Theme, state string) (header, syncErr string) {
+	header = networkInfoText(r, t, state)
+	if st.status == netFailed {
+		return t.Color6 + plainText(st.err) + t.Reset + "\n\n" + header, st.err
+	}
+	return header, ""
 }
 
 // toggleNetSelected selects or unselects the network row under the cursor.

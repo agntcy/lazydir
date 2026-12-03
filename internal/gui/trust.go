@@ -197,21 +197,28 @@ func summaryFromDetails(rt *recordTrust) trustSummary {
 
 // trustSummaryOf is the popup's summary line and its Scans section. The
 // fetched details decide Trusted and Verified, and a local record's listing
-// fills in a mark they leave unknown, except when the server says it has no
-// such record (NotFound): the listing's mark then describes a record that is
-// gone. Every Safe rule is in scanViewOf.
+// fills in a mark they leave unknown, except when a trust lookup says the
+// server has no such record (NotFound): the listing's marks then describe a
+// record that is gone (a listed unsafe verdict still stands in scanViewOf).
+// On Directory v1.9 that answer comes from GetIdentityStatus: PullReferrer
+// reports a missing record as an empty response, and Signatures maps a
+// Verify NotFound to an empty status. A metadata Pull NotFound does not
+// count: Directory also reports a resolve or blob-fetch failure that way.
+// Every Safe rule is in scanViewOf.
 func trustSummaryOf(rt *recordTrust, t Theme) (trustSummary, scanView) {
+	gone := dirclient.IsNotFound(rt.sigs.err) || dirclient.IsNotFound(rt.ident.err) ||
+		dirclient.IsNotFound(rt.scans.err)
 	s := summaryFromDetails(rt)
-	if rt.summary != nil {
+	if rt.summary != nil && !gone {
 		listed := summaryFromRecord(rt.summary)
-		if s.trusted == triUnknown && !dirclient.IsNotFound(rt.sigs.err) {
+		if s.trusted == triUnknown {
 			s.trusted = listed.trusted
 		}
-		if s.verified == triUnknown && !dirclient.IsNotFound(rt.ident.err) {
+		if s.verified == triUnknown {
 			s.verified = listed.verified
 		}
 	}
-	sv := scanViewOf(rt.summary, rt.scans, t)
+	sv := scanViewOf(rt.summary, rt.scans, gone, t)
 	s.safe = sv.mark
 	return s, sv
 }
@@ -386,14 +393,15 @@ type scanView struct {
 //     every state: the server indexes that verdict even when it could not
 //     store the report.
 //   - While the scans load, or when the lookup fails before any report
-//     arrives, the listing's mark stands in.
+//     arrives, the listing's mark stands in, unless the record is gone (a
+//     trust lookup answered NotFound; see trustSummaryOf).
 //   - Any report read, listed or not, that is unsafe makes Safe ✗.
 //   - Reports read before a stream error are listed under the error. The
 //     result is incomplete, so Safe is ? unless one of them is unsafe.
 //   - Complete safe reports give ✓, except when the listing has no scan
 //     verdict (after a failed rescan, or on any v1.8 server): ? with a note.
 //   - A complete result without reports is "not scanned" (?).
-func scanViewOf(listed *dirclient.RecordSummary, s section[dirclient.ScanResult], t Theme) scanView {
+func scanViewOf(listed *dirclient.RecordSummary, s section[dirclient.ScanResult], gone bool, t Theme) scanView {
 	red := func(x string) string { return t.Color6 + x + t.Reset }
 	listedUnsafe := listed != nil && listed.Scan == dirclient.ScanUnsafe
 	var sv scanView
@@ -417,7 +425,7 @@ func scanViewOf(listed *dirclient.RecordSummary, s section[dirclient.ScanResult]
 		default:
 			head(red(plainText(s.err.Error())))
 		}
-		if listed != nil {
+		if listed != nil && (listedUnsafe || !gone) {
 			sv.mark = triOfScan(listed.Scan)
 		}
 		return sv

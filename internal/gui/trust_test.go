@@ -17,7 +17,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -132,18 +131,27 @@ func TestTrustSummaryOf_NotFoundSkipsListing(t *testing.T) {
 
 	// A server that no longer has the record says NotFound: the listing's
 	// marks describe a record that is gone, so they do not fill in.
+	// Identity status is where Directory says NotFound; the scan lookup only
+	// sees an empty referrer response. Every listed mark stays out.
 	notFound := fmt.Errorf("identity status: %w", status.Error(codes.NotFound, "no such record"))
-	rt := newRecordTrust(trustCID, &dirclient.RecordSummary{Trusted: true, Verified: true})
+	rt := newRecordTrust(trustCID, &dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe})
 	rt.ident = section[*dirclient.IdentityStatus]{err: notFound}
-	rt.sigs = section[*dirclient.SignatureStatus]{err: fmt.Errorf("verify: %w", status.Error(codes.NotFound, "no such record"))}
-	if got := summaryOf(rt); got.trusted != triUnknown || got.verified != triUnknown {
-		t.Errorf("NotFound = %+v, want unknown trusted and verified", got)
+	rt.sigs = section[*dirclient.SignatureStatus]{err: errors.New("boom")}
+	rt.scans = section[dirclient.ScanResult]{err: errors.New("pulling scan reports: server could not list referrers")}
+	if got := summaryOf(rt); got != (trustSummary{}) {
+		t.Errorf("NotFound = %+v, want all unknown", got)
 	}
-	// Any other failure still lets the listing fill in.
+	// A listed unsafe verdict still stands for a gone record.
+	rt.summary.Scan = dirclient.ScanUnsafe
+	if got := summaryOf(rt); got.safe != triNo {
+		t.Errorf("gone record listed unsafe: safe = %v, want ✗", got.safe)
+	}
+	// A metadata Pull NotFound alone does not mean the record is gone.
+	rt.summary.Scan = dirclient.ScanSafe
 	rt.ident.err = errors.New("boom")
-	rt.sigs.err = errors.New("boom")
-	if got := summaryOf(rt); got.trusted != triYes || got.verified != triYes {
-		t.Errorf("other error = %+v, want the listing's marks", got)
+	rt.info = section[*dirclient.RecordInfo]{err: fmt.Errorf("pull: %w", status.Error(codes.NotFound, "blob"))}
+	if got := summaryOf(rt); got != (trustSummary{triYes, triYes, triYes}) {
+		t.Errorf("other errors = %+v, want the listing's marks", got)
 	}
 }
 
@@ -1402,10 +1410,59 @@ func TestNetRecordTrust_FollowsRowAcrossReload(t *testing.T) {
 	}
 	app.state.net.loading = false
 	app.state.net.results = []dirclient.NetworkResult{{CID: "another-cid", PeerID: trustPeerID, DirAddr: trustPeerAddr}, row}
-	app.writeNetRecords(io.Discard, 80)
+	app.renderNetRecords()
 	app.dismissStaleRecordTrust(g)
 	if app.state.net.cursor != 1 || app.state.recordTrust != rt {
 		t.Errorf("cursor %d, popup kept %v: want the row followed", app.state.net.cursor, app.state.recordTrust == rt)
+	}
+}
+
+func TestNetRecordTrust_HandMoveCloses(t *testing.T) {
+	for _, loading := range []bool{false, true} {
+		t.Run(fmt.Sprintf("loading=%v", loading), func(t *testing.T) {
+			app, g, _ := trustPopupGui(t)
+			row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+			other := dirclient.NetworkResult{CID: "another-cid", PeerID: trustPeerID, DirAddr: trustPeerAddr}
+			app.state.browse = browseNetwork
+			app.state.net.results = []dirclient.NetworkResult{row, other}
+			app.state.recordTrust = networkTrustFromRow(row, netSyncEntry{}, defaultTheme, nil)
+			app.state.net.loading = loading
+			// A redraw alone never moves the cursor back (D53: only a reload follows).
+			app.netRecordCursorDown(g)
+			app.renderRecordsView(g)
+			if app.state.net.cursor != 1 {
+				t.Errorf("cursor = %d after j, want 1", app.state.net.cursor)
+			}
+			if app.state.recordTrust != nil {
+				t.Error("popup kept after moving the cursor by hand")
+			}
+		})
+	}
+}
+
+func TestNetRecordTrust_NoFetchHeaderAfterReload(t *testing.T) {
+	app, g, _ := trustPopupGui(t)
+	app.state.browse = browseNetwork
+	noAddr := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID}
+	app.state.net.results = []dirclient.NetworkResult{noAddr}
+	rt := networkTrustFromRow(noAddr, netSyncEntry{}, defaultTheme, nil)
+	app.state.recordTrust = rt
+	// A later search finds an address: the popup still has no sections, and says why.
+	app.state.net.results = []dirclient.NetworkResult{{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}}
+	app.dismissStaleRecordTrust(g)
+	if got := plainTrust(rt); !strings.Contains(got, netStateNotFetched) || strings.Contains(got, netStateNoAddress) {
+		t.Errorf("no-fetch popup after an address appeared:\n%s", got)
+	}
+
+	// A popup that fetched from the peer never claims the row has no address.
+	withAddr := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.net.results = []dirclient.NetworkResult{withAddr}
+	rt = networkTrustFromRow(withAddr, netSyncEntry{}, defaultTheme, nil)
+	app.state.recordTrust = rt
+	app.state.net.results = []dirclient.NetworkResult{noAddr}
+	app.dismissStaleRecordTrust(g)
+	if got := plainTrust(rt); strings.Contains(got, netStateNoAddress) || strings.Contains(got, netStateNotFetched) {
+		t.Errorf("fetched popup after the address disappeared:\n%s", got)
 	}
 }
 
@@ -1501,7 +1558,13 @@ func TestScanViewOf_Matrix(t *testing.T) {
 		for i, ls := range listings {
 			t.Run(st.name+"/"+ls.name, func(t *testing.T) {
 				t.Parallel()
-				sv := scanViewOf(ls.l, st.s, defaultTheme)
+				sv := scanViewOf(ls.l, st.s, false, defaultTheme)
+				// A gone record (a trust lookup said NotFound) lets only a listed
+				// unsafe verdict stand in for the scans.
+				if gone := scanViewOf(ls.l, st.s, true, defaultTheme); (st.s.loading || st.s.err != nil && len(st.s.val.Reports) == 0 && st.s.val.Dropped == 0) &&
+					ls.l != nil && ls.l.Scan == dirclient.ScanSafe && gone.mark != triUnknown {
+					t.Errorf("gone record: mark = %v, want unknown", gone.mark)
+				}
 				text := stripANSI(strings.Join(sv.lines, "\n"))
 				if sv.mark != st.marks[i] {
 					t.Errorf("mark = %v, want %v\n%s", sv.mark, st.marks[i], text)
@@ -1529,5 +1592,51 @@ func TestScanViewOf_Matrix(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRecordTrust_WaitsForResetReload(t *testing.T) {
+	// startQuery(true) clears the rows and resets the cursor (so nothing from
+	// the old query can be selected or acted on), then the popup waits for the
+	// page: kept on its record if listed, closed with the cursor on top if not.
+	app, g, rt := trustPopupGui(t)
+	app.state.page.records = []*dirclient.RecordSummary{{CID: "a"}, {CID: "b"}, {CID: rt.cid}}
+	app.rebuildRecordRows()
+	reload := func(records ...*dirclient.RecordSummary) {
+		app.state.page.reset()
+		app.state.page.loading = true
+		app.state.recordCursor = 0
+		app.rebuildRecordRows()
+		app.dismissStaleRecordTrust(g)
+		if app.state.recordTrust != rt || len(app.state.recordDisplayRows) != 0 {
+			t.Fatalf("while the page loads: popup kept %v, %d rows", app.state.recordTrust == rt, len(app.state.recordDisplayRows))
+		}
+		app.state.page.loading = false
+		app.state.page.records = records
+		app.rebuildRecordRows()
+		app.dismissStaleRecordTrust(g)
+	}
+	reload(&dirclient.RecordSummary{CID: "x"}, &dirclient.RecordSummary{CID: rt.cid})
+	if app.state.recordCursor != 1 || app.state.recordTrust != rt {
+		t.Fatalf("cursor %d, popup kept %v: want the record followed", app.state.recordCursor, app.state.recordTrust == rt)
+	}
+	reload(&dirclient.RecordSummary{CID: "x"}, &dirclient.RecordSummary{CID: "y"}, &dirclient.RecordSummary{CID: "z"})
+	if app.state.recordCursor != 0 || app.state.recordTrust != nil {
+		t.Errorf("cursor %d, popup kept %v: want the popup closed and the cursor on top", app.state.recordCursor, app.state.recordTrust != nil)
+	}
+}
+
+func TestRecordTrust_FilterClickKeepsPopup(t *testing.T) {
+	// A filter click, like a keyboard toggle, leaves the record's trust popup
+	// to the reload (D53) instead of closing it first.
+	app, g, rt := trustPopupGui(t)
+	v, err := g.View(viewFilters)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = v.SetOrigin(0, 10000) // a click below every row: nothing toggles
+	_ = app.filterMouseClick(g, v)
+	if app.state.recordTrust != rt {
+		t.Error("filter click closed the record trust popup")
 	}
 }

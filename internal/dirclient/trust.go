@@ -137,11 +137,11 @@ func (s *TrustSource) Signatures(ctx context.Context, cid string) (*SignatureSta
 }
 
 // maxScanReports caps the scan reports read for one record, and
-// MaxReferrerMessages caps every referrer message read, other types included,
+// maxReferrerMessages caps every referrer message read, other types included,
 // so a peer cannot make the popup hold an unbounded stream.
 const (
 	maxScanReports      = 50
-	MaxReferrerMessages = 500
+	maxReferrerMessages = 500
 )
 
 // ScanResult is the scan reports read for one record: the maxScanReports
@@ -149,7 +149,7 @@ const (
 // but not kept, and DroppedUnsafe and DroppedUnreadable say whether one of
 // them was unsafe or did not decode, so the verdict still counts them.
 // Complete is set only when the stream ended: false when it sent more than
-// MaxReferrerMessages referrers or failed part-way.
+// maxReferrerMessages referrers or failed part-way.
 type ScanResult struct {
 	Reports                          []ScanReport
 	Dropped                          int
@@ -201,7 +201,7 @@ func scannedAt(r ScanReport) time.Time {
 }
 
 // ScanReports returns the scan reports attached to a record: it reads up to
-// MaxReferrerMessages referrers and keeps the maxScanReports newest reports
+// maxReferrerMessages referrers and keeps the maxScanReports newest reports
 // (see ScanResult). Referrers of other types are skipped, and a scan report
 // referrer that does not decode comes back Unreadable. On a stream error, or
 // when the server could not list referrers, the reports read so far come back
@@ -247,7 +247,7 @@ func (s *TrustSource) ScanReports(ctx context.Context, cid string) (ScanResult, 
 			return out, errors.New("pulling scan reports: server could not list referrers")
 		}
 		seen++
-		if seen > MaxReferrerMessages {
+		if seen > maxReferrerMessages {
 			return out, nil
 		}
 		// The server's type filter also lets other custom referrers through.

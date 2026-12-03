@@ -595,6 +595,9 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 	if rt.netKey != nil && app.state.net.loading {
 		return // the search reloads: judge the row once its results land
 	}
+	if rt.netKey == nil && app.state.page.loading && len(app.state.recordDisplayRows) == 0 {
+		return // the list reloads: rebuildRecordRows finds the record when the page lands
+	}
 	if app.cursorRecordCID() != rt.cid {
 		app.dismissRecordTrust(g)
 		return
@@ -607,9 +610,20 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 		st := app.state.net.status[r.CID]
 		if netTrustKeyOf(r, st) != *rt.netKey || !slices.Equal(rt.matched, r.Matched) {
 			// A sync finished or failed, or the search matched otherwise:
-			// update the header; the peer label stays with the peer's details.
-			updated := networkTrustFromRow(r, st, app.theme, nil)
-			rt.header, rt.syncErr, rt.netKey, rt.matched = updated.header, updated.syncErr, updated.netKey, updated.matched
+			// update the header; the sections and the peer label stay as
+			// fetched. The state line describes what the popup holds: a
+			// popup that fetched nothing says why, and one that fetched
+			// never claims the row has no address to fetch from.
+			state := ""
+			if rt.noFetch {
+				state = netStateNotFetched
+				if netTrustOrigin(r, st) == originNoAddr {
+					state = netStateNoAddress
+				}
+			}
+			key := netTrustKeyOf(r, st)
+			rt.header, rt.syncErr = netTrustHeader(r, st, app.theme, state)
+			rt.netKey, rt.matched = &key, r.Matched
 			rt.body = ""
 			app.refreshTrustPopup(g)
 		}
