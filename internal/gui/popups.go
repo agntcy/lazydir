@@ -632,7 +632,7 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 				}
 			}
 			key := netTrustKeyOf(r, st)
-			rt.header, rt.syncErr = netTrustHeader(r, st, app.theme, state)
+			rt.header, rt.syncErr = netTrustHeader(r, st, app.theme, state, rt.peer != "")
 			rt.netKey, rt.matched = &key, r.Matched
 			rt.body = ""
 			app.refreshTrustPopup(g)

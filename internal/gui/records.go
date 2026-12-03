@@ -299,7 +299,9 @@ func (app *Gui) recordDelete(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Delete record", body, func() {
-		go app.deleteRecord(cid)
+		if client := app.state.client; client != nil {
+			go app.deleteRecord(client, cid)
+		}
 	})
 	return nil
 }
@@ -348,14 +350,15 @@ func (app *Gui) cancelSync() {
 	}
 }
 
-func (app *Gui) deleteRecord(cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-
+// deleteRecord deletes cid on client, the server current when the user
+// confirmed. A result that lands after a server switch is dropped, so it
+// cannot change the new server's rows or popup.
+func (app *Gui) deleteRecord(client *dirclient.Client, cid string) {
 	err := client.Delete(context.Background(), cid)
 	app.g.Update(func(g *gocui.Gui) error {
+		if !app.batchClientCurrent(client) {
+			return nil
+		}
 		if err != nil {
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = err.Error()

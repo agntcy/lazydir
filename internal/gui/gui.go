@@ -855,7 +855,6 @@ func (app *Gui) startQuery(resetCursor bool) {
 		app.renderStatus(app.g)
 	}
 
-	followed := app.state.recordTrust
 	followCID, followDepth := app.reloadFollow(pageSize)
 	app.state.page.reset()
 	app.state.queryGen++
@@ -883,9 +882,11 @@ func (app *Gui) startQuery(resetCursor bool) {
 			if ctx.Err() != nil {
 				return nil // superseded by a newer query
 			}
-			if followCID != "" && app.state.recordTrust == followed {
-				followed.depth = 0 // the pages that land now are the loaded depth
+			if err == nil && app.reloadMissedPopup(followCID, page) {
+				app.startQuery(false)
+				return nil
 			}
+			app.finishReloadFollow(followCID)
 			app.state.page.loading = false
 			if err != nil {
 				// Surface the failure in a Records popup, so it is not
@@ -927,6 +928,30 @@ func (app *Gui) reloadFollow(pageSize int) (cid string, depth int) {
 	rt := app.state.recordTrust
 	rt.depth = max(rt.depth, len(app.state.page.records), len(app.state.recordDisplayRows))
 	return rt.cid, rt.depth + pageSize
+}
+
+// finishReloadFollow ends the depth kept for superseded reloads once the
+// reload that followed cid lands: the pages it brings are the loaded depth
+// from now on. Must be called on the GUI goroutine.
+func (app *Gui) finishReloadFollow(cid string) {
+	if cid != "" && app.trustPopupFollowsLocalRecord() && app.state.recordTrust.cid == cid {
+		app.state.recordTrust.depth = 0
+	}
+}
+
+// reloadMissedPopup reports whether a trust popup opened while the reload was
+// in flight, on a record the reload did not read through, and the record may
+// still be on a later page: the reload must start over to follow it. The new
+// reload follows the popup, so it does not start over again. Must be called
+// on the GUI goroutine.
+func (app *Gui) reloadMissedPopup(followCID string, page *dirclient.SummaryPage) bool {
+	if !app.trustPopupFollowsLocalRecord() || !page.HasMore {
+		return false
+	}
+	cid := app.state.recordTrust.cid
+	return cid != followCID && !slices.ContainsFunc(page.Records, func(r *dirclient.RecordSummary) bool {
+		return r != nil && r.CID == cid
+	})
 }
 
 // listUntilRecord reads the first page, then further pages while cid is set,

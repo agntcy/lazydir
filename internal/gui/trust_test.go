@@ -1796,3 +1796,71 @@ func TestRecordTrust_DeletingItsRecordCloses(t *testing.T) {
 		t.Error("popup view still visible")
 	}
 }
+
+func TestReloadFollow_DepthEndsWhenReloadLands(t *testing.T) {
+	app, _, rt := trustPopupGui(t)
+	app.state.browse = browseLocal
+	for range 120 {
+		app.state.page.records = append(app.state.page.records, &dirclient.RecordSummary{CID: "x"})
+	}
+	cid, _ := app.reloadFollow(50)
+	app.finishReloadFollow("another-popup")
+	if rt.depth != 120 {
+		t.Fatalf("another popup's reload ended this one's depth: %d", rt.depth)
+	}
+	app.finishReloadFollow(cid)
+	app.state.page.records = []*dirclient.RecordSummary{{CID: rt.cid}}
+	app.rebuildRecordRows()
+	if _, depth := app.reloadFollow(50); depth != 51 {
+		t.Errorf("after the reload landed: depth %d, want 51", depth)
+	}
+}
+
+func TestReloadMissedPopup(t *testing.T) {
+	app, _, rt := trustPopupGui(t)
+	app.state.browse = browseLocal
+	more := &dirclient.SummaryPage{Records: []*dirclient.RecordSummary{{CID: "first"}}, HasMore: true}
+	if !app.reloadMissedPopup("", more) {
+		t.Error("a popup opened during the reload, on a later page, was not followed")
+	}
+	if app.reloadMissedPopup(rt.cid, more) {
+		t.Error("a reload that followed the popup starts over")
+	}
+	if app.reloadMissedPopup("", &dirclient.SummaryPage{Records: more.Records}) {
+		t.Error("starts over although no pages remain")
+	}
+	if app.reloadMissedPopup("", &dirclient.SummaryPage{Records: []*dirclient.RecordSummary{{CID: rt.cid}}, HasMore: true}) {
+		t.Error("starts over although the record was read")
+	}
+	app.state.recordTrust = nil
+	if app.reloadMissedPopup("", more) {
+		t.Error("starts over with no popup")
+	}
+}
+
+func TestNetTrustHeader_SyncStatus(t *testing.T) {
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	for _, tc := range []struct {
+		name     string
+		st       netSyncEntry
+		fromPeer bool
+		want     string
+		reopen   bool
+	}{
+		{"not synced", netSyncEntry{}, true, "", false},
+		{"syncing", netSyncEntry{status: netSyncing}, true, netStatusSyncing, false},
+		{"synced, details from this node", netSyncEntry{status: netSynced}, false, netStatusSynced, false},
+		{"synced, details from the peer", netSyncEntry{status: netSynced}, true, netStatusSynced, true},
+	} {
+		h, _ := netTrustHeader(row, tc.st, defaultTheme, "", tc.fromPeer)
+		if tc.want != "" && !strings.Contains(h, tc.want) || tc.want == "" && (strings.Contains(h, netStatusSyncing) || strings.Contains(h, netStatusSynced)) {
+			t.Errorf("%s: header %q", tc.name, h)
+		}
+		if strings.Contains(h, netStatusReopen) != tc.reopen {
+			t.Errorf("%s: reopen hint %v, want %v", tc.name, !tc.reopen, tc.reopen)
+		}
+	}
+	if netTrustKeyOf(row, netSyncEntry{}) == netTrustKeyOf(row, netSyncEntry{status: netSyncing}) {
+		t.Error("starting a sync does not change the key, so the header is not refreshed")
+	}
+}

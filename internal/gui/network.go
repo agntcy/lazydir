@@ -43,6 +43,15 @@ const (
 	netStateReportedByPeer = "(reported by peer %s, not verified here)"
 )
 
+// The sync status line at the top of a network trust popup. The details stay
+// as fetched when the popup opened (D53), so peer details on a synced row say
+// how to see this node's.
+const (
+	netStatusSyncing = "Syncing into this node…"
+	netStatusSynced  = "Synced into this node."
+	netStatusReopen  = "Close and reopen it (i) to see this node's details."
+)
+
 // browseMode selects which records the Filters, Records and Preview panels
 // show: this node's directory or the network via routing search.
 type browseMode int
@@ -1011,11 +1020,12 @@ func netTrustOrigin(r dirclient.NetworkResult, st netSyncEntry) trustOrigin {
 // popup describes another source.
 type netTrustKey struct {
 	origin          trustOrigin
+	status          netSyncStatus
 	addr, peer, err string
 }
 
 func netTrustKeyOf(r dirclient.NetworkResult, st netSyncEntry) netTrustKey {
-	k := netTrustKey{origin: netTrustOrigin(r, st), addr: r.DirAddr, peer: r.PeerID}
+	k := netTrustKey{origin: netTrustOrigin(r, st), status: st.status, addr: r.DirAddr, peer: r.PeerID}
 	if st.status == netFailed {
 		k.err = st.err
 	}
@@ -1078,7 +1088,7 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 	if origin == originNoAddr {
 		state = netStateNoAddress
 	}
-	rt.header, rt.syncErr = netTrustHeader(r, st, t, state)
+	rt.header, rt.syncErr = netTrustHeader(r, st, t, state, origin == originPeer)
 	switch origin {
 	case originNoAddr:
 		rt.noFetch = true
@@ -1098,13 +1108,24 @@ func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, pe
 	return rt
 }
 
-// netTrustHeader is a network trust popup's header for row r: its sync error
-// in red when the sync failed, then the row info with the state line. syncErr
+// netTrustHeader is a network trust popup's header for row r: the row's sync
+// status, in red with its error when the sync failed, then the row info with
+// the state line. fromPeer says the sections came from the peer, so a synced
+// row adds how to see this node's. syncErr
 // is the raw error, which only errorText reads, for the clipboard.
-func netTrustHeader(r dirclient.NetworkResult, st netSyncEntry, t Theme, state string) (header, syncErr string) {
+func netTrustHeader(r dirclient.NetworkResult, st netSyncEntry, t Theme, state string, fromPeer bool) (header, syncErr string) {
 	header = networkInfoText(r, t, state)
-	if st.status == netFailed {
+	switch st.status {
+	case netFailed:
 		return t.Color6 + plainText(st.err) + t.Reset + "\n\n" + header, st.err
+	case netSyncing:
+		return t.Color10 + netStatusSyncing + t.Reset + "\n\n" + header, ""
+	case netSynced:
+		line := netStatusSynced
+		if fromPeer {
+			line += " " + netStatusReopen
+		}
+		return t.Color10 + line + t.Reset + "\n\n" + header, ""
 	}
 	return header, ""
 }
