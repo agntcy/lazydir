@@ -388,6 +388,11 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 		g.syncHighlight(gui, viewDirectory)
 	}
 
+	// The trust popup describes the highlighted record only. Checking on every
+	// layout pass, not only where the Records view redraws, covers every path
+	// that moves the cursor or changes the rows.
+	g.dismissStaleRecordTrust(gui)
+
 	return nil
 }
 

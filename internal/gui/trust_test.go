@@ -83,13 +83,19 @@ func loadedTrust() *recordTrust {
 
 func plainTrust(rt *recordTrust) string { return stripANSI(formatRecordTrust(rt, defaultTheme)) }
 
-func TestSummaryFromDetails(t *testing.T) {
+// summaryOf is the summary line formatRecordTrust shows for rt.
+func summaryOf(rt *recordTrust) trustSummary {
+	s, _ := trustSummaryOf(rt, defaultTheme)
+	return s
+}
+
+func TestTrustSummaryOf(t *testing.T) {
 	t.Parallel()
 
-	if got := summaryFromDetails(newRecordTrust(trustCID, nil)); got != (trustSummary{}) {
+	if got := summaryOf(newRecordTrust(trustCID, nil)); got != (trustSummary{}) {
 		t.Errorf("loading = %+v, want all unknown", got)
 	}
-	if got := summaryFromDetails(loadedTrust()); got != (trustSummary{triYes, triYes, triYes}) {
+	if got := summaryOf(loadedTrust()); got != (trustSummary{triYes, triYes, triYes}) {
 		t.Errorf("loaded = %+v, want all yes", got)
 	}
 
@@ -97,27 +103,47 @@ func TestSummaryFromDetails(t *testing.T) {
 	rt.sigs.val.Success = false
 	rt.ident.val.Owner.State = dirclient.ClaimFailed
 	rt.scans.val = dirclient.ScanResult{Complete: true}
-	if got := summaryFromDetails(rt); got != (trustSummary{triNo, triNo, triUnknown}) {
+	if got := summaryOf(rt); got != (trustSummary{triNo, triNo, triUnknown}) {
 		t.Errorf("unverified = %+v, want no/no/unknown", got)
 	}
 
 	rt = loadedTrust()
 	rt.sigs.err = errors.New("boom")
 	rt.ident.val.Owner = nil
-	if got := summaryFromDetails(rt); got.trusted != triUnknown || got.verified != triNo {
+	if got := summaryOf(rt); got.trusted != triUnknown || got.verified != triNo {
 		t.Errorf("failed sigs, no owner = %+v, want unknown trusted, unverified", got)
 	}
 
 	rt = loadedTrust()
 	rt.ident.val.Owner.State = dirclient.ClaimUnknown
-	if got := summaryFromDetails(rt); got.verified != triNo {
+	if got := summaryOf(rt); got.verified != triNo {
 		t.Errorf("owner claim not checked = %+v, want unverified", got)
 	}
 
 	rt = loadedTrust()
 	rt.ident = section[*dirclient.IdentityStatus]{err: errors.New("boom")}
-	if got := summaryFromDetails(rt); got.verified != triUnknown {
+	if got := summaryOf(rt); got.verified != triUnknown {
 		t.Errorf("failed identity = %+v, want unknown verified", got)
+	}
+}
+
+func TestTrustSummaryOf_NotFoundSkipsListing(t *testing.T) {
+	t.Parallel()
+
+	// A server that no longer has the record says NotFound: the listing's
+	// marks describe a record that is gone, so they do not fill in.
+	notFound := fmt.Errorf("identity status: %w", status.Error(codes.NotFound, "no such record"))
+	rt := newRecordTrust(trustCID, &dirclient.RecordSummary{Trusted: true, Verified: true})
+	rt.ident = section[*dirclient.IdentityStatus]{err: notFound}
+	rt.sigs = section[*dirclient.SignatureStatus]{err: fmt.Errorf("verify: %w", status.Error(codes.NotFound, "no such record"))}
+	if got := summaryOf(rt); got.trusted != triUnknown || got.verified != triUnknown {
+		t.Errorf("NotFound = %+v, want unknown trusted and verified", got)
+	}
+	// Any other failure still lets the listing fill in.
+	rt.ident.err = errors.New("boom")
+	rt.sigs.err = errors.New("boom")
+	if got := summaryOf(rt); got.trusted != triYes || got.verified != triYes {
+		t.Errorf("other error = %+v, want the listing's marks", got)
 	}
 }
 
@@ -1422,5 +1448,86 @@ func TestNetworkRows_KeptRowShowsCurrentMatches(t *testing.T) {
 	}
 	if len(kept[trustCID].Matched) != 2 {
 		t.Error("kept row lost its other matches")
+	}
+}
+
+// TestScanViewOf_Matrix pins the Safe mark and the Scans notes for every
+// listing verdict against every scan state, so a change to one rule cannot
+// silently break another.
+func TestScanViewOf_Matrix(t *testing.T) {
+	t.Parallel()
+
+	safeRep := dirclient.ScanReport{Scanner: scannerMCP, Version: "1.5", Safe: true, ScannedAt: "2026-01-02T00:00:00Z"}
+	unsafeRep := dirclient.ScanReport{Scanner: scannerMCP, Version: "2.0", ScannedAt: "2026-01-01T00:00:00Z"}
+	unreadable := dirclient.ScanReport{Unreadable: true}
+	streamErr := errors.New("pulling scan reports: server could not list referrers")
+	unimpl := fmt.Errorf("pulling scan reports: %w", status.Error(codes.Unimplemented, "nope"))
+	res := func(complete bool, reps ...dirclient.ScanReport) dirclient.ScanResult {
+		return dirclient.ScanResult{Reports: reps, Complete: complete}
+	}
+
+	listings := []struct {
+		name string
+		l    *dirclient.RecordSummary
+	}{
+		{"network", nil},
+		{"listed none", &dirclient.RecordSummary{Scan: dirclient.ScanNone}},
+		{"listed safe", &dirclient.RecordSummary{Scan: dirclient.ScanSafe}},
+		{"listed unsafe", &dirclient.RecordSummary{Scan: dirclient.ScanUnsafe}},
+	}
+	const y, n, u = triYes, triNo, triUnknown
+	states := []struct {
+		name  string
+		s     section[dirclient.ScanResult]
+		marks [4]tri // per listing, in the order above
+	}{
+		{"still loading", section[dirclient.ScanResult]{loading: true}, [4]tri{u, u, y, n}},
+		{"unsupported", section[dirclient.ScanResult]{err: unimpl}, [4]tri{u, u, y, n}},
+		{"error before reports", section[dirclient.ScanResult]{err: streamErr}, [4]tri{u, u, y, n}},
+		{"error after safe", section[dirclient.ScanResult]{err: streamErr, val: res(false, safeRep)}, [4]tri{u, u, u, n}},
+		{"error after unsafe", section[dirclient.ScanResult]{err: streamErr, val: res(false, unsafeRep)}, [4]tri{n, n, n, n}},
+		{"error after unreadable", section[dirclient.ScanResult]{err: streamErr, val: res(false, unreadable)}, [4]tri{u, u, u, n}},
+		{"unimplemented after safe", section[dirclient.ScanResult]{err: unimpl, val: res(false, safeRep)}, [4]tri{u, u, u, n}},
+		{"complete empty", section[dirclient.ScanResult]{val: res(true)}, [4]tri{u, u, u, n}},
+		{"complete safe", section[dirclient.ScanResult]{val: res(true, safeRep)}, [4]tri{y, u, y, n}},
+		{"complete unsafe", section[dirclient.ScanResult]{val: res(true, safeRep, unsafeRep)}, [4]tri{n, n, n, n}},
+		{"complete safe and unreadable", section[dirclient.ScanResult]{val: res(true, safeRep, unreadable)}, [4]tri{u, u, u, n}},
+		{"budget exceeded safe", section[dirclient.ScanResult]{val: res(false, safeRep)}, [4]tri{u, u, u, n}},
+		{"budget exceeded unsafe", section[dirclient.ScanResult]{val: res(false, unsafeRep)}, [4]tri{n, n, n, n}},
+		{"older unsafe dropped", section[dirclient.ScanResult]{val: dirclient.ScanResult{Reports: []dirclient.ScanReport{safeRep}, Dropped: 1, DroppedUnsafe: true, Complete: true}}, [4]tri{n, n, n, n}},
+		{"older unreadable dropped", section[dirclient.ScanResult]{val: dirclient.ScanResult{Reports: []dirclient.ScanReport{safeRep}, Dropped: 1, DroppedUnreadable: true, Complete: true}}, [4]tri{u, u, u, n}},
+	}
+	for _, st := range states {
+		for i, ls := range listings {
+			t.Run(st.name+"/"+ls.name, func(t *testing.T) {
+				t.Parallel()
+				sv := scanViewOf(ls.l, st.s, defaultTheme)
+				text := stripANSI(strings.Join(sv.lines, "\n"))
+				if sv.mark != st.marks[i] {
+					t.Errorf("mark = %v, want %v\n%s", sv.mark, st.marks[i], text)
+				}
+				// The listing's unsafe verdict is explained in every state.
+				if hasNote := strings.Contains(text, listedUnsafeNote); hasNote != (ls.l != nil && ls.l.Scan == dirclient.ScanUnsafe) {
+					t.Errorf("listed-unsafe note shown = %v\n%s", hasNote, text)
+				}
+				// The no-verdict note explains exactly the ? of complete safe reports.
+				wantNoScan := ls.l != nil && ls.l.Scan == dirclient.ScanNone && st.s.err == nil && !st.s.loading && st.s.val.Verdict() == dirclient.ScanSafe
+				if got := strings.Contains(text, listedNoScanNote); got != wantNoScan {
+					t.Errorf("no-verdict note shown = %v, want %v\n%s", got, wantNoScan, text)
+				}
+				// A stream error is never swallowed, and reports read before it stay listed.
+				if st.s.err != nil && !dirclient.IsUnsupported(st.s.err) && !strings.Contains(text, "could not list referrers") {
+					t.Errorf("stream error not shown\n%s", text)
+				}
+				if st.s.err != nil && len(st.s.val.Reports) > 0 && !strings.Contains(text, "nope") && dirclient.IsUnsupported(st.s.err) {
+					t.Errorf("error after reports not shown\n%s", text)
+				}
+				for _, r := range st.s.val.Reports {
+					if !r.Unreadable && !strings.Contains(text, scannerMCP+" "+r.Version) {
+						t.Errorf("report %s %s not listed\n%s", r.Scanner, r.Version, text)
+					}
+				}
+			})
+		}
 	}
 }

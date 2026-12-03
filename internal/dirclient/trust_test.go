@@ -531,11 +531,11 @@ func TestTrustSource_ScanReportsMixedStream(t *testing.T) {
 		{"empty response before any report", empty, 0, false, ScanUnknown, true},
 		{"empty response after a report", cat(scans(1), empty), 1, false, ScanUnknown, true},
 		{"empty response at the cap", cat(scans(maxScanReports), empty), maxScanReports, false, ScanUnknown, true},
-		{"exactly the referrer budget", others(maxReferrerMessages), 0, true, ScanNone, false},
-		{"one past the referrer budget", others(maxReferrerMessages + 1), 0, false, ScanUnknown, false},
-		{"a scan report in the last budgeted slot", cat(others(maxReferrerMessages-1), scans(1)), 1, true, ScanSafe, false},
-		{"a scan report past the referrer budget", cat(others(maxReferrerMessages), scans(1)), 0, false, ScanUnknown, false},
-		{"empty response after the referrer budget", cat(others(maxReferrerMessages), empty), 0, false, ScanUnknown, true},
+		{"exactly the referrer budget", others(MaxReferrerMessages), 0, true, ScanNone, false},
+		{"one past the referrer budget", others(MaxReferrerMessages + 1), 0, false, ScanUnknown, false},
+		{"a scan report in the last budgeted slot", cat(others(MaxReferrerMessages-1), scans(1)), 1, true, ScanSafe, false},
+		{"a scan report past the referrer budget", cat(others(MaxReferrerMessages), scans(1)), 0, false, ScanUnknown, false},
+		{"empty response after the referrer budget", cat(others(MaxReferrerMessages), empty), 0, false, ScanUnknown, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

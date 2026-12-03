@@ -178,8 +178,9 @@ func summaryFromRecord(r *dirclient.RecordSummary) trustSummary {
 	return trustSummary{trusted: triOf(r.Trusted), verified: triOf(r.Verified), safe: triOfScan(r.Scan)}
 }
 
-// summaryFromDetails derives the summary line from the fetched details. A
-// section still loading or failed leaves its mark unknown.
+// summaryFromDetails derives the Trusted and Verified marks from the fetched
+// details. A section still loading or failed leaves its mark unknown. Safe
+// comes from scanViewOf.
 func summaryFromDetails(rt *recordTrust) trustSummary {
 	var s trustSummary
 	if !rt.sigs.loading && rt.sigs.err == nil && rt.sigs.val != nil {
@@ -191,15 +192,28 @@ func summaryFromDetails(rt *recordTrust) trustSummary {
 		owner := rt.ident.val.Owner
 		s.verified = triOf(owner != nil && owner.State == dirclient.ClaimVerified)
 	}
-	if !rt.scans.loading {
-		// After a stream error the reports read so far still count: an unsafe
-		// one makes the record unsafe; all safe stays unknown (incomplete).
-		s.safe = triOfScan(rt.scans.val.Verdict())
-		if rt.scans.err != nil && s.safe != triNo {
-			s.safe = triUnknown
+	return s
+}
+
+// trustSummaryOf is the popup's summary line and its Scans section. The
+// fetched details decide Trusted and Verified, and a local record's listing
+// fills in a mark they leave unknown, except when the server says it has no
+// such record (NotFound): the listing's mark then describes a record that is
+// gone. Every Safe rule is in scanViewOf.
+func trustSummaryOf(rt *recordTrust, t Theme) (trustSummary, scanView) {
+	s := summaryFromDetails(rt)
+	if rt.summary != nil {
+		listed := summaryFromRecord(rt.summary)
+		if s.trusted == triUnknown && !dirclient.IsNotFound(rt.sigs.err) {
+			s.trusted = listed.trusted
+		}
+		if s.verified == triUnknown && !dirclient.IsNotFound(rt.ident.err) {
+			s.verified = listed.verified
 		}
 	}
-	return s
+	sv := scanViewOf(rt.summary, rt.scans, t)
+	s.safe = sv.mark
+	return s, sv
 }
 
 // Info popup status marks: a check and a cross in the trust badges' colors,
@@ -232,37 +246,7 @@ func formatTrustLine(s trustSummary, t Theme) string {
 // formatRecordTrust renders the info popup body: the summary line, then the
 // Signatures, Scans, Identity & ownership and Metadata sections.
 func formatRecordTrust(rt *recordTrust, t Theme) string {
-	summary := summaryFromDetails(rt)
-	listedUnsafe, listedNoScan := false, false
-	if rt.summary != nil {
-		// The listing's marks stand in until the fetched details give a verdict.
-		// A listed safe verdict is used only while the scans load or when they
-		// failed before any report was read: a fetched unknown or not-scanned
-		// result stands. A listed unsafe verdict always stands (below).
-		listed := summaryFromRecord(rt.summary)
-		if summary.trusted == triUnknown {
-			summary.trusted = listed.trusted
-		}
-		if summary.verified == triUnknown {
-			summary.verified = listed.verified
-		}
-		if summary.safe == triUnknown && (rt.scans.loading || (rt.scans.err != nil && len(rt.scans.val.Reports) == 0)) {
-			summary.safe = listed.safe
-		}
-		// The server indexes an unsafe verdict even when it could not store
-		// the report, and the referrer budget can end the stream before any
-		// report: a listed unsafe verdict always stands.
-		if listed.safe == triNo {
-			summary.safe = triNo
-			listedUnsafe = true
-		}
-		// A listing with no scan verdict (also every v1.8 listing) keeps Safe
-		// unknown even when the attached reports are all safe (D51).
-		if rt.summary.Scan == dirclient.ScanNone && summary.safe == triYes {
-			summary.safe = triUnknown
-			listedNoScan = true
-		}
-	}
+	summary, scans := trustSummaryOf(rt, t)
 	var sb strings.Builder
 	sb.WriteString(formatTrustLine(summary, t))
 	if rt.peer != "" {
@@ -275,16 +259,15 @@ func formatRecordTrust(rt *recordTrust, t Theme) string {
 		return sb.String()
 	}
 	writeSection(&sb, "Signatures", rt.sigs, formatSignatures, t)
-	writeScansSection(&sb, rt.scans, listedUnsafe, listedNoScan, t)
+	writeLines(&sb, "Scans", scans.lines, t)
 	writeSection(&sb, "Identity & ownership", rt.ident, formatIdentity, t)
 	writeSection(&sb, "Metadata", rt.info, formatMetadata, t)
 	return sb.String()
 }
 
 // writeSection appends a heading and the section's lines, or its loading,
-// unsupported or error note, each line indented once.
+// unsupported or error note.
 func writeSection[T any](sb *strings.Builder, heading string, s section[T], render func(T, Theme) []string, t Theme) {
-	fmt.Fprintf(sb, "\n\n%s%s%s", t.Color5, heading, t.Reset)
 	var lines []string
 	switch {
 	case s.loading:
@@ -296,31 +279,12 @@ func writeSection[T any](sb *strings.Builder, heading string, s section[T], rend
 	default:
 		lines = render(s.val, t)
 	}
-	for _, l := range lines {
-		sb.WriteString("\n" + indent1 + l)
-	}
+	writeLines(sb, heading, lines, t)
 }
 
-// writeScansSection is writeSection for the Scans section, except that a
-// stream error after some reports were read shows those reports under the
-// error note instead of hiding them.
-// listedUnsafe is true for a local record the listing marks unsafe.
-// listedNoScan is true for a local record the listing has no scan verdict for
-// while every attached report is safe.
-func writeScansSection(sb *strings.Builder, s section[dirclient.ScanResult], listedUnsafe, listedNoScan bool, t Theme) {
-	render := func(res dirclient.ScanResult, t Theme) []string {
-		return formatScans(res, listedUnsafe, listedNoScan, t)
-	}
-	if s.loading || s.err == nil || len(s.val.Reports) == 0 {
-		writeSection(sb, "Scans", s, render, t)
-		if listedUnsafe && (s.loading || s.err != nil) {
-			// formatScans did not run: still say why Safe is ✗ (D52).
-			sb.WriteString("\n" + indent1 + t.Color6 + listedUnsafeNote + t.Reset)
-		}
-		return
-	}
-	fmt.Fprintf(sb, "\n\n%sScans%s", t.Color5, t.Reset)
-	lines := append([]string{t.Color6 + plainText(s.err.Error()) + t.Reset}, render(s.val, t)...)
+// writeLines appends a heading and lines, each line indented once.
+func writeLines(sb *strings.Builder, heading string, lines []string, t Theme) {
+	fmt.Fprintf(sb, "\n\n%s%s%s", t.Color5, heading, t.Reset)
 	for _, l := range lines {
 		sb.WriteString("\n" + indent1 + l)
 	}
@@ -409,35 +373,91 @@ const (
 	listedNoScanNote = "The listing has no scan verdict. All attached reports are safe."
 )
 
-// formatScans renders the Scans section. When the listing marks the record
-// unsafe (listedUnsafe) and no fetched report is, the overall verdict is the
-// listing's: the server indexes it even when it could not store the report.
-func formatScans(res dirclient.ScanResult, listedUnsafe, listedNoScan bool, t Theme) []string {
-	reports := res.Reports
-	var lines []string
-	switch v := res.Verdict(); {
-	case v == dirclient.ScanUnsafe:
-		lines = append(lines, t.Color6+"unsafe"+t.Reset)
+// scanView is the Safe mark and the Scans section's lines.
+type scanView struct {
+	mark  tri
+	lines []string
+}
+
+// scanViewOf decides a record's Safe mark and Scans section from its listing
+// (nil for a network row, which has none) and the fetched scan reports. Every
+// Safe rule lives here:
+//   - A listed unsafe verdict always makes Safe ✗, and the section says so in
+//     every state: the server indexes that verdict even when it could not
+//     store the report.
+//   - While the scans load, or when the lookup fails before any report
+//     arrives, the listing's mark stands in.
+//   - Any report read, listed or not, that is unsafe makes Safe ✗.
+//   - Reports read before a stream error are listed under the error. The
+//     result is incomplete, so Safe is ? unless one of them is unsafe.
+//   - Complete safe reports give ✓, except when the listing has no scan
+//     verdict (after a failed rescan, or on any v1.8 server): ? with a note.
+//   - A complete result without reports is "not scanned" (?).
+func scanViewOf(listed *dirclient.RecordSummary, s section[dirclient.ScanResult], t Theme) scanView {
+	red := func(x string) string { return t.Color6 + x + t.Reset }
+	listedUnsafe := listed != nil && listed.Scan == dirclient.ScanUnsafe
+	var sv scanView
+	// head is the section's verdict line (or loading, unsupported or error
+	// note); the listing's unsafe note follows it in every state.
+	head := func(line string, rest ...string) {
+		sv.lines = append(sv.lines, line)
 		if listedUnsafe {
-			lines = append(lines, t.Color6+listedUnsafeNote+t.Reset)
+			sv.lines = append(sv.lines, red(listedUnsafeNote))
 		}
-	case listedUnsafe:
-		lines = append(lines, t.Color6+"unsafe"+t.Reset, t.Color6+listedUnsafeNote+t.Reset)
-		if v == dirclient.ScanNone {
-			return append(lines, muted("no scan reports available", t))
+		sv.lines = append(sv.lines, rest...)
+	}
+	res := s.val
+	read := len(res.Reports) + res.Dropped
+	if s.loading || (s.err != nil && read == 0) {
+		switch {
+		case s.loading:
+			head(muted("loading…", t))
+		case dirclient.IsUnsupported(s.err):
+			head(muted("not supported by this server", t))
+		default:
+			head(red(plainText(s.err.Error())))
 		}
-	case v == dirclient.ScanSafe && listedNoScan:
-		lines = append(lines, muted("unknown", t), muted(listedNoScanNote, t))
+		if listed != nil {
+			sv.mark = triOfScan(listed.Scan)
+		}
+		return sv
+	}
+	if s.err != nil {
+		sv.lines = append(sv.lines, red(plainText(s.err.Error())))
+	}
+	switch v := res.Verdict(); {
+	case v == dirclient.ScanNone: // complete, and no report attached
+		if listedUnsafe {
+			sv.mark = triNo
+			head(red("unsafe"), muted("no scan reports available", t))
+		} else {
+			head(muted("not scanned", t))
+		}
+		return sv
+	case v == dirclient.ScanUnsafe || listedUnsafe:
+		sv.mark = triNo
+		head(red("unsafe"))
+	case v == dirclient.ScanSafe && listed != nil && listed.Scan == dirclient.ScanNone:
+		head(muted("unknown", t), muted(listedNoScanNote, t))
 	case v == dirclient.ScanSafe:
-		lines = append(lines, t.Color9+"safe"+t.Reset)
-	case v == dirclient.ScanUnknown:
-		lines = append(lines, muted("unknown", t))
+		sv.mark = triYes
+		head(t.Color9 + "safe" + t.Reset)
 	default:
-		return []string{muted("not scanned", t)}
+		head(muted("unknown", t))
 	}
 	if !res.Complete {
-		lines = append(lines, fmt.Sprintf("%sscan report list incomplete (%d retained)%s", t.Color6, len(reports), t.Reset))
+		sv.lines = append(sv.lines, red(fmt.Sprintf("scan report list incomplete (%d retained)", len(res.Reports))))
 	}
+	sv.lines = append(sv.lines, formatScanReports(res, t)...)
+	return sv
+}
+
+// formatScanReports lists the reports kept, newest first: a line on the older
+// ones not kept, then one line per report with its findings, then a count of
+// the reports that could not be read.
+func formatScanReports(res dirclient.ScanResult, t Theme) []string {
+	reports := res.Reports
+	var lines []string
 	if res.Dropped > 0 {
 		// The verdict counts the older reports too; say when one decides it.
 		of := fmt.Sprintf("showing the %d newest of %d scan reports", len(reports), len(reports)+res.Dropped)
