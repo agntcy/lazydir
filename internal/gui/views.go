@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/agntcy/lazydir/internal/dirclient"
 	"github.com/jesseduffield/gocui"
@@ -357,6 +358,84 @@ func styledRowLine(lineColor string, selected, mark bool, viewW int, text string
 	// take two cells.
 	pad := max(viewW-rowGutterWidth-runewidth.StringWidth(stripANSI(text)), 0)
 	return rowStyle(lineColor, selected) + gutter + text + strings.Repeat(" ", pad) + ansiReset
+}
+
+// hangWrap wraps each line of ANSI-colored text to width display columns,
+// breaking at the last space that fits and starting each continuation with
+// the line's own leading spaces, so a long finding or subject stays lined up
+// under its section instead of running back to column 0. A word longer than
+// the room left is cut where it no longer fits. width <= 0 leaves text as is.
+func hangWrap(text string, width int) string {
+	if width <= 0 {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		out = append(out, hangWrapLine(line, width)...)
+	}
+	return strings.Join(out, "\n")
+}
+
+func hangWrapLine(line string, width int) []string {
+	if visualLen(line) <= width {
+		return []string{line}
+	}
+	plain := stripANSI(line)
+	indent := strings.Repeat(" ", len(plain)-len(strings.TrimLeft(plain, " ")))
+	if len(indent) > width/2 { // too deep to hang under: wrap flush
+		indent = ""
+	}
+	var out []string
+	var cur strings.Builder
+	curW := 0
+	brk := -1 // byte offset in cur of the last space a break can replace
+	for i := 0; i < len(line); {
+		if i+1 < len(line) && line[i] == '\033' && line[i+1] == '[' {
+			j := i + 2
+			for j < len(line) && !isCSITerminator(line[j]) {
+				j++
+			}
+			if j < len(line) {
+				cur.WriteString(line[i : j+1])
+				i = j + 1
+				continue
+			}
+		}
+		r, size := utf8.DecodeRuneInString(line[i:])
+		rw := runewidth.RuneWidth(r)
+		if r == ' ' && curW+rw > width && curW > len(indent) {
+			out = append(out, strings.TrimRight(cur.String(), " "))
+			cur.Reset()
+			cur.WriteString(indent)
+			curW, brk = len(indent), -1
+			i += size // the break replaces this space
+			continue
+		}
+		if curW+rw > width && curW > len(indent) {
+			s := cur.String()
+			rest := ""
+			if brk > 0 {
+				s, rest = s[:brk], s[brk+1:]
+			}
+			out = append(out, strings.TrimRight(s, " "))
+			cur.Reset()
+			cur.WriteString(indent)
+			cur.WriteString(rest)
+			curW = len(indent) + visualLen(rest)
+			brk = -1
+			if k := strings.LastIndexByte(rest, ' '); k >= 0 {
+				brk = len(indent) + k
+			}
+		}
+		if r == ' ' && curW > len(indent) {
+			brk = cur.Len()
+		}
+		cur.WriteString(line[i : i+size])
+		curW += rw
+		i += size
+	}
+	return append(out, cur.String())
 }
 
 // wrapText splits text into lines that fit within maxWidth, breaking on word

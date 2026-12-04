@@ -289,12 +289,28 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 // whether the text holds an error.
 func (app *Gui) recordInfoBody(loading string) (string, bool) {
 	if rt := app.state.recordTrust; rt != nil && rt.cid == app.state.recordInfoCID {
-		return rt.rendered(app.theme), rt.errorText() != ""
+		return hangWrap(rt.rendered(app.theme), app.infoPopupMaxWidth()), rt.errorText() != ""
 	}
 	if app.state.recordInfoLoading {
 		return loading, false
 	}
 	return app.state.recordInfoText, app.state.recordInfoError
+}
+
+// infoPopupMaxWidth is the widest the info popup's text can be, the same
+// bound layout sizes the popup with; 0 before the GUI exists.
+func (app *Gui) infoPopupMaxWidth() int {
+	if app.g == nil {
+		return 0
+	}
+	maxX, _ := app.g.Size()
+	return infoPopupMaxWidth(maxX, app.leftColumnWidth(maxX))
+}
+
+// infoPopupMaxWidth is the info popup's widest text: the right column,
+// less the popup's frame.
+func infoPopupMaxWidth(maxX, rightX0 int) int {
+	return maxX - 1 - rightX0 - 2
 }
 
 // infoPopupCopyError copies the current error message to the system clipboard.

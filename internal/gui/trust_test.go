@@ -553,7 +553,7 @@ func TestFormatSignatures_OddShapes(t *testing.T) {
 		want string
 	}{
 		// Failed with signers and no message: say so above the signers.
-		{"failed, signers, no message", &dirclient.SignatureStatus{Signers: []dirclient.Signer{oidc}}, "Signatures\n" + indent1 + "verification failed\n" + indent1 + "oidc  iss  sub"},
+		{"failed, signers, no message", &dirclient.SignatureStatus{Signers: []dirclient.Signer{oidc}}, "Signatures\n" + indent1 + "verification failed\n" + indent1 + "oidc  iss\n" + indent1 + "      sub"},
 		// Verified with an empty list: the server's contradiction stays visible.
 		{"verified, no signers", &dirclient.SignatureStatus{Success: true}, "Signatures\n" + indent1 + "0 verified signers\n"},
 		// A zero Signer is unknown, not a blank OIDC signer.
@@ -1914,5 +1914,37 @@ func TestRemoveRecordFromState_DuringReloadKeepsRows(t *testing.T) {
 	app.removeRecordFromState("c")
 	if cid := app.cursorRecordCID(); cid != "b" {
 		t.Errorf("cursor on %q after its row went, want b", cid)
+	}
+}
+
+func TestHangWrap(t *testing.T) {
+	t.Parallel()
+
+	red := "\x1b[31m"
+	tests := []struct {
+		name  string
+		in    string
+		width int
+		want  string
+	}{
+		{"fits", "    short line", 20, "    short line"},
+		{"hangs under the indent", "    aaa bbb ccc ddd", 12, "    aaa bbb\n    ccc ddd"},
+		{"colors take no room", "  " + red + "aaa bbb" + ansiReset, 9, "  " + red + "aaa bbb" + ansiReset},
+		{"long word is cut", "  abcdefghij", 6, "  abcd\n  efgh\n  ij"},
+		{"each line on its own", "a b c\n  d e f", 3, "a b\nc\n  d\ne f"}, // too deep to hang at width 3,
+		{"no width", "aaa bbb", 0, "aaa bbb"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := hangWrap(tt.in, tt.width); got != tt.want {
+				t.Errorf("hangWrap(%q, %d) = %q, want %q", tt.in, tt.width, got, tt.want)
+			}
+			for _, line := range strings.Split(hangWrap(tt.in, tt.width), "\n") {
+				if tt.width > 0 && visualLen(line) > tt.width {
+					t.Errorf("line %q is wider than %d", line, tt.width)
+				}
+			}
+		})
 	}
 }

@@ -226,7 +226,7 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 	ipX0, ipY0, ipX1, ipY1 := 0, -10, 10, -1
 	if ipv, _ := gui.View(viewInfoPopup); ipv != nil && ipv.Visible {
 		ipText := g.infoPopupText()
-		ipMaxW := maxX - 1 - rightX0 - 2
+		ipMaxW := infoPopupMaxWidth(maxX, rightX0)
 		ipCW, ipCH := popupContentSize(ipText, ipMaxW)
 		ipX0, ipY0, ipX1, ipY1 = popupRect(gui, g.state.infoPopupPanel,
 			ipCW, ipCH, rightX0, maxX, panelBottom, dirY0, filtersY0, recordY0)

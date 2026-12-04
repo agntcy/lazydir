@@ -364,7 +364,12 @@ func formatSignatures(s *dirclient.SignatureStatus, t Theme) []string {
 		case dirclient.SignerKey:
 			lines = append(lines, fmt.Sprintf("%skey%s   %s  %s", t.Color10, t.Reset, plainText(sg.Algorithm), keyFingerprint(sg.PublicKey)))
 		case dirclient.SignerOIDC:
-			lines = append(lines, fmt.Sprintf("%soidc%s  %s  %s", t.Color10, t.Reset, plainText(sg.Issuer), plainText(sg.Subject)))
+			// The subject (often a long workflow URL) gets its own line,
+			// lined up under the issuer, so the view doesn't wrap it to
+			// column 0.
+			lines = append(lines,
+				fmt.Sprintf("%soidc%s  %s", t.Color10, t.Reset, plainText(sg.Issuer)),
+				"      "+plainText(sg.Subject))
 		default:
 			lines = append(lines, muted("unknown signer", t))
 		}
