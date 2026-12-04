@@ -378,7 +378,7 @@ func hangWrap(text string, width int) string {
 }
 
 func hangWrapLine(line string, width int) []string {
-	if visualLen(line) <= width {
+	if displayWidth(line) <= width {
 		return []string{line}
 	}
 	plain := stripANSI(line)
@@ -422,7 +422,7 @@ func hangWrapLine(line string, width int) []string {
 			cur.Reset()
 			cur.WriteString(indent)
 			cur.WriteString(rest)
-			curW = len(indent) + visualLen(rest)
+			curW = len(indent) + displayWidth(rest)
 			brk = -1
 			if k := strings.LastIndexByte(rest, ' '); k >= 0 {
 				brk = len(indent) + k
@@ -436,6 +436,12 @@ func hangWrapLine(line string, width int) []string {
 		i += size
 	}
 	return append(out, cur.String())
+}
+
+// displayWidth is the columns s takes on screen: its ANSI codes take none,
+// and wide characters take two.
+func displayWidth(s string) int {
+	return runewidth.StringWidth(stripANSI(s))
 }
 
 // wrapText splits text into lines that fit within maxWidth, breaking on word

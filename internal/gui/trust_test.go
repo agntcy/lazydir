@@ -1921,6 +1921,7 @@ func TestHangWrap(t *testing.T) {
 	t.Parallel()
 
 	red := "\x1b[31m"
+	wide := "\u65e5\u672c\u8a9e" // three double-width characters
 	tests := []struct {
 		name  string
 		in    string
@@ -1933,6 +1934,9 @@ func TestHangWrap(t *testing.T) {
 		{"long word is cut", "  abcdefghij", 6, "  abcd\n  efgh\n  ij"},
 		{"each line on its own", "a b c\n  d e f", 3, "a b\nc\n  d\ne f"}, // too deep to hang at width 3,
 		{"no width", "aaa bbb", 0, "aaa bbb"},
+		{"accents are one column", "a éééééé", 6, "a\néééééé"},
+		{"accents after a break", "  aa éé éé", 7, "  aa éé\n  éé"},
+		{"wide characters take two", wide + " " + wide, 6, wide + "\n" + wide},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1941,7 +1945,7 @@ func TestHangWrap(t *testing.T) {
 				t.Errorf("hangWrap(%q, %d) = %q, want %q", tt.in, tt.width, got, tt.want)
 			}
 			for _, line := range strings.Split(hangWrap(tt.in, tt.width), "\n") {
-				if tt.width > 0 && visualLen(line) > tt.width {
+				if tt.width > 0 && displayWidth(line) > tt.width {
 					t.Errorf("line %q is wider than %d", line, tt.width)
 				}
 			}
@@ -1979,5 +1983,30 @@ func testNetTrustOtherPeer(t *testing.T, synced bool) {
 	}
 	if synced && !strings.Contains(stripANSI(rt.header), "peer-b") {
 		t.Errorf("node-sourced header not refreshed: %q", stripANSI(rt.header))
+	}
+}
+
+func TestRewrapInfoPopup_AfterResize(t *testing.T) {
+	// The popup's text is written again, at the same scroll position, only
+	// when the width it was wrapped for changed.
+	app, g, _ := trustPopupGui(t)
+	app.renderInfoPopup(g)
+	maxW := app.infoPopupMaxWidth()
+	if app.state.infoPopupWrapW != maxW {
+		t.Fatalf("wrap width %d after render, want %d", app.state.infoPopupWrapW, maxW)
+	}
+	ipv, _ := g.View(viewInfoPopup)
+	_ = ipv.SetOrigin(0, 2)
+	app.rewrapInfoPopup(g, maxW)
+	if _, y := ipv.Origin(); y != 2 {
+		t.Fatalf("same width: origin %d, want the popup left alone", y)
+	}
+	app.state.infoPopupWrapW = maxW + 20 // written before the terminal shrank
+	app.rewrapInfoPopup(g, maxW)
+	if app.state.infoPopupWrapW != maxW {
+		t.Errorf("after a resize: wrap width %d, want %d", app.state.infoPopupWrapW, maxW)
+	}
+	if _, y := ipv.Origin(); y != 2 {
+		t.Errorf("after a resize: origin %d, want the scroll position kept", y)
 	}
 }

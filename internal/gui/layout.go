@@ -241,6 +241,7 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 		v.Wrap = true
 		v.Visible = false
 	}
+	g.rewrapInfoPopup(gui, infoPopupMaxWidth(maxX, rightX0))
 
 	// Copy-menu popup — positioned in the right column, sized from menu options.
 	cmX0, cmY0, cmX1, cmY1 := 0, -6, 28, -1

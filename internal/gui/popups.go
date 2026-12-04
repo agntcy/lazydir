@@ -263,6 +263,7 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 	case viewRecords:
 		text, isErr := app.recordInfoBody(app.theme.Color4 + "loading…" + app.theme.Reset)
 		fmt.Fprint(ipv, text)
+		app.state.infoPopupWrapW = app.infoPopupMaxWidth()
 		hasError = isErr
 	}
 
@@ -295,6 +296,15 @@ func (app *Gui) recordInfoBody(loading string) (string, bool) {
 		return loading, false
 	}
 	return app.state.recordInfoText, app.state.recordInfoError
+}
+
+// rewrapInfoPopup writes the Records info popup again, keeping its scroll
+// position, when its text was wrapped for another width than maxW: after a
+// resize the old line breaks would no longer match the popup's size.
+func (app *Gui) rewrapInfoPopup(g *gocui.Gui, maxW int) {
+	if app.state.infoPopupPanel == viewRecords && app.state.infoPopupWrapW != maxW {
+		app.refreshTrustPopup(g)
+	}
 }
 
 // infoPopupMaxWidth is the widest the info popup's text can be, the same

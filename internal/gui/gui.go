@@ -163,6 +163,7 @@ type appState struct {
 	recordInfoText    string       // cached description text
 	recordInfoError   bool         // true when recordInfoText is an error message
 	recordInfoLoading bool         // fetch in progress
+	infoPopupWrapW    int          // the width the info popup's text was wrapped at when written
 	recordTrust       *recordTrust // trust details of the record whose info is open, nil if none
 
 	// distinct values usable as filter options for each category, as returned
