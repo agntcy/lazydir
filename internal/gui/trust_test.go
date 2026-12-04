@@ -1948,3 +1948,36 @@ func TestHangWrap(t *testing.T) {
 		})
 	}
 }
+
+func TestNetRecordTrust_OtherPeerCloses(t *testing.T) {
+	// A refreshed search that lists the CID from another peer closes a popup
+	// whose details came from the first peer, instead of putting the second
+	// peer's address above the first peer's verdicts. Details from this node
+	// stay: they don't depend on the peer.
+	for _, synced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("synced=%v", synced), func(t *testing.T) {
+			testNetTrustOtherPeer(t, synced)
+		})
+	}
+}
+
+func testNetTrustOtherPeer(t *testing.T, synced bool) {
+	t.Helper()
+	app, g, _ := trustPopupGui(t)
+	row := dirclient.NetworkResult{CID: trustCID, PeerID: trustPeerID, DirAddr: trustPeerAddr}
+	app.state.browse = browseNetwork
+	app.state.net.results = []dirclient.NetworkResult{row}
+	if synced {
+		app.state.net.status = map[string]netSyncEntry{trustCID: {status: netSynced}}
+	}
+	rt := networkTrustFromRow(row, app.state.net.status[trustCID], defaultTheme, nil)
+	app.state.recordTrust = rt
+	app.state.net.results = []dirclient.NetworkResult{{CID: trustCID, PeerID: "peer-b", DirAddr: "b.example:8888"}}
+	app.dismissStaleRecordTrust(g)
+	if kept := app.state.recordTrust == rt; kept != synced {
+		t.Errorf("synced %v: popup kept %v, want %v", synced, kept, synced)
+	}
+	if synced && !strings.Contains(stripANSI(rt.header), "peer-b") {
+		t.Errorf("node-sourced header not refreshed: %q", stripANSI(rt.header))
+	}
+}

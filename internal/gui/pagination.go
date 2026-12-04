@@ -58,3 +58,12 @@ func (p *pageState) removeRecord(cid string) {
 		p.total--
 	}
 }
+
+// deleteRestartsFetch reports whether a delete must start the page fetch in
+// flight over. A reload may already hold the deleted record on a page it has
+// read, and a next-page fetch asked for an offset from before the delete, so
+// it would skip the record that moved into the last loaded slot. Restarting
+// keeps the loaded depth and the rows on screen.
+func (p *pageState) deleteRestartsFetch() bool {
+	return p.loading
+}

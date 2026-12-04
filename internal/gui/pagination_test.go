@@ -99,3 +99,27 @@ func TestPageState_RemoveRecordShiftsOffsetAndTotal(t *testing.T) {
 		t.Fatalf("removing an unloaded record changed paging: offset=%d total=%d", p.offset, p.total)
 	}
 }
+
+func TestPageState_DeleteRestartsFetch(t *testing.T) {
+	t.Parallel()
+
+	loaded := []*dirclient.RecordSummary{{CID: "a"}, {CID: "b"}, {CID: "c"}}
+	tests := []struct {
+		name string
+		p    pageState
+		want bool
+	}{
+		// A next page asked for offset 3; after deleting b, d sits at 2.
+		{"next page in flight", pageState{records: loaded, offset: 3, loading: true}, true},
+		{"reload in flight", pageState{loading: true, loadedDepth: 3}, true},
+		{"idle", pageState{records: loaded, offset: 3}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tt.p.deleteRestartsFetch(); got != tt.want {
+				t.Errorf("deleteRestartsFetch() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

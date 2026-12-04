@@ -368,13 +368,10 @@ func (app *Gui) deleteRecord(dc dirCall, cid string) {
 			app.openInfoPopup(g, viewRecords)
 			return nil
 		}
-		// A reload in flight may already hold the record on a page it has
-		// read: start it over, keeping its depth, so it cannot bring the
-		// record back. The rows stay on screen meanwhile.
-		reloading := app.state.page.loading && app.state.page.offset == 0
+		restart := app.state.page.deleteRestartsFetch()
 		app.removeRecordFromState(cid)
 		app.forgetNetSynced(cid)
-		if reloading {
+		if restart {
 			app.startQuery(false)
 		}
 		// The deleted record may have carried the last instance of some

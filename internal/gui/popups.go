@@ -646,6 +646,13 @@ func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
 	switch {
 	case rt.netKey != nil:
 		r, _ := app.netCursorRow()
+		if rt.peer != "" && (r.PeerID != rt.netKey.peer || r.DirAddr != rt.netKey.addr) {
+			// The search now lists this CID from another peer: the sections
+			// describe the first peer's copy, so they no longer belong to
+			// this row. Refreshing only the header would mix the two.
+			app.dismissRecordTrust(g)
+			return
+		}
 		st := app.state.net.status[r.CID]
 		if netTrustKeyOf(r, st) != *rt.netKey || !slices.Equal(rt.matched, r.Matched) {
 			// A sync finished or failed, or the search matched otherwise:
