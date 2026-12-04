@@ -37,6 +37,23 @@ const (
 	netStateFetching    = "Fetching from peer…"
 	netStateUnreachable = noticePeerUnreachable + "\nS sync it into this node"
 	netStateNoAddress   = noticeNoDirAddr
+	netStateNotFetched  = "Trust details were not available when record info opened. Close and reopen it (i) to fetch them."
+	// netStateNodeCopyGone and netStateAskPeer: a popup that fetched from this
+	// node, whose copy is no longer marked synced.
+	netStateNodeCopyGone = "These details came from this node when record info opened. The record is no longer marked synced."
+	netStateAskPeer      = "Close and reopen it (i) to ask the announcing peer."
+	// netStateReportedByPeer labels trust details fetched from the announcing
+	// peer, formatted with its peer ID.
+	netStateReportedByPeer = "(reported by peer %s, not verified here)"
+)
+
+// The sync status line at the top of a network trust popup. The details stay
+// as fetched when the popup opened (D53), so peer details on a synced row say
+// how to see this node's.
+const (
+	netStatusSyncing = "Syncing into this node…"
+	netStatusSynced  = "Synced into this node."
+	netStatusReopen  = "Close and reopen it (i) to see this node's details."
 )
 
 // browseMode selects which records the Filters, Records and Preview panels
@@ -137,6 +154,7 @@ func (app *Gui) switchBrowseMode() {
 
 // toggleBrowseMode switches the browse mode; the Connections mode popup calls it.
 func (app *Gui) toggleBrowseMode(g *gocui.Gui, v *gocui.View) error {
+	app.dismissRecordTrust(g)
 	app.switchBrowseMode()
 	if app.state.browse == browseNetwork {
 		app.startNetworkTaxonomyFetch()
@@ -329,7 +347,8 @@ func (app *Gui) pruneNetSelection() {
 
 // networkRows lists results (already sorted by score), then the kept rows
 // missing from them whose matched queries overlap qs at least minScore times,
-// scored by that overlap. Rows are deduplicated by CID.
+// scored by that overlap and showing only those matches. Rows are
+// deduplicated by CID.
 func networkRows(results []dirclient.NetworkResult, kept map[string]dirclient.NetworkResult, qs []dirclient.NetworkQuery, minScore uint32) []dirclient.NetworkResult {
 	seen := map[string]bool{}
 	var rows []dirclient.NetworkResult
@@ -354,15 +373,18 @@ func networkRows(results []dirclient.NetworkResult, kept map[string]dirclient.Ne
 			continue
 		}
 		r := kept[cid]
-		var score uint32
+		// Show only the matches of the current search; kept keeps them all
+		// for later searches.
+		var matched []dirclient.NetworkQuery
 		for _, m := range r.Matched {
 			if want[m] {
-				score++
+				matched = append(matched, m)
 			}
 		}
-		if score >= minScore {
+		if score := uint32(len(matched)); score >= minScore {
 			seen[cid] = true
 			r.Score = score
+			r.Matched = matched
 			rows = append(rows, r)
 		}
 	}
@@ -444,8 +466,11 @@ func (app *Gui) networkTitle() string {
 
 // renderNetRecords redraws the Records panel and the options bar, whose
 // selected count follows the network selection, when the GUI is running.
+// renderRecordsView finds an open trust popup's row again on every redraw
+// (D53); without a GUI (unit tests) followNetTrustRow runs here instead.
 func (app *Gui) renderNetRecords() {
 	if app.g == nil {
+		app.followNetTrustRow()
 		return
 	}
 	app.renderRecordsView(app.g)
@@ -489,20 +514,42 @@ func (app *Gui) renderNetRecordsView(v *gocui.View) {
 	}
 }
 
-func (app *Gui) netRecordCursorUp(g *gocui.Gui) {
-	if app.state.net.cursor > 0 {
-		app.state.net.cursor--
-		app.renderRecordsView(g)
-		app.autoPreviewRecord(g)
+// followNetTrustRow puts the cursor back on an open trust popup's row after
+// the network rows changed. renderRecordsView runs it on every redraw; a hand
+// move closes the popup before it redraws, so the cursor stays where it went. A row missing for now (a search still loading)
+// leaves the cursor where it is; dismissStaleRecordTrust judges it once the
+// results land.
+func (app *Gui) followNetTrustRow() {
+	rt := app.state.recordTrust
+	if rt == nil || rt.netKey == nil {
+		return
+	}
+	for i, r := range app.netRecordRows() {
+		if r.CID == rt.cid {
+			app.state.net.cursor = i
+			return
+		}
 	}
 }
 
-func (app *Gui) netRecordCursorDown(g *gocui.Gui) {
-	if app.state.net.cursor < len(app.netRecordRows())-1 {
-		app.state.net.cursor++
-		app.renderRecordsView(g)
-		app.autoPreviewRecord(g)
+func (app *Gui) netRecordCursorUp(g *gocui.Gui) { app.moveNetRecordCursor(g, app.state.net.cursor-1) }
+
+func (app *Gui) netRecordCursorDown(g *gocui.Gui) { app.moveNetRecordCursor(g, app.state.net.cursor+1) }
+
+// moveNetRecordCursor moves the network cursor by hand. Moving off an open
+// trust popup's row closes the popup (D53), also while a search reloads, when
+// dismissStaleRecordTrust waits for the results.
+func (app *Gui) moveNetRecordCursor(g *gocui.Gui, next int) {
+	rows := app.netRecordRows()
+	if next < 0 || next >= len(rows) || next == app.state.net.cursor {
+		return
 	}
+	if rt := app.state.recordTrust; rt != nil && rt.netKey != nil && rows[next].CID != rt.cid {
+		app.dismissRecordTrust(g)
+	}
+	app.state.net.cursor = next
+	app.renderRecordsView(g)
+	app.autoPreviewRecord(g)
 }
 
 // netCursorRow returns the network row under the cursor.
@@ -519,8 +566,10 @@ func (app *Gui) netCursorRow() (dirclient.NetworkResult, bool) {
 // ending with state: whether the record is being fetched, or why it can't be.
 func networkInfoText(r dirclient.NetworkResult, t Theme, state string) string {
 	var sb strings.Builder
+	// Every value comes from the routing search, so from peers: plainText keeps
+	// it from adding colors, escape sequences or rows to the view.
 	field := func(label, value string) {
-		fmt.Fprintf(&sb, "%s%-7s%s  %s\n", t.Color10, label, t.Reset, value)
+		fmt.Fprintf(&sb, "%s%-7s%s  %s\n", t.Color10, label, t.Reset, plainText(value))
 	}
 	field("CID", r.CID)
 	field("Peer", r.PeerID)
@@ -536,7 +585,7 @@ func networkInfoText(r dirclient.NetworkResult, t Theme, state string) string {
 		case dirclient.FilterModule:
 			label, color = "module", t.Color3
 		}
-		fmt.Fprintf(&sb, "  %s%s%s  %s\n", color, label, t.Reset, m.Value)
+		fmt.Fprintf(&sb, "  %s%s%s  %s\n", color, label, t.Reset, plainText(m.Value))
 	}
 	sb.WriteString("\n" + state)
 	return sb.String()
@@ -949,27 +998,141 @@ func (app *Gui) applyNetworkSync(ctx context.Context, rows []dirclient.NetworkRe
 	app.renderNetRecords()
 }
 
-// netRecordToggleInfo is `i` in network mode: on a failed row it toggles the
-// Records info popup with the sync error; other rows have no info.
+// trustOrigin is where a network row's trust details come from.
+type trustOrigin int
+
+const (
+	originNode   trustOrigin = iota // synced into this node: ask it
+	originPeer                      // ask the announcing peer
+	originNoAddr                    // the peer announced no address: nothing to ask
+)
+
+// netTrustOrigin picks where a network row's trust details come from.
+func netTrustOrigin(r dirclient.NetworkResult, st netSyncEntry) trustOrigin {
+	switch {
+	case st.status == netSynced:
+		return originNode
+	case r.DirAddr == "":
+		return originNoAddr
+	default:
+		return originPeer
+	}
+}
+
+// netTrustKey holds the network row fields a trust popup's header shows: the
+// origin, the sync status, the peer's address and ID, and the sync error. A
+// change refreshes the header in place; the fetched sections stay as opened
+// (D53).
+type netTrustKey struct {
+	origin          trustOrigin
+	status          netSyncStatus
+	addr, peer, err string
+}
+
+func netTrustKeyOf(r dirclient.NetworkResult, st netSyncEntry) netTrustKey {
+	k := netTrustKey{origin: netTrustOrigin(r, st), status: st.status, addr: r.DirAddr, peer: r.PeerID}
+	if st.status == netFailed {
+		k.err = st.err
+	}
+	return k
+}
+
+// netRecordToggleInfo is `i` in network mode: it toggles the Records info
+// popup with the row's trust details, from this node once synced and from
+// the announcing peer otherwise. A failed row also shows its sync error.
 func (app *Gui) netRecordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	r, ok := app.netCursorRow()
-	if !ok {
-		return nil
-	}
-	st := app.state.net.status[r.CID]
-	if st.status != netFailed {
+	if !ok || r.CID == "" {
 		return nil
 	}
 	if app.state.recordInfoCID == r.CID {
 		_ = app.closeInfoPopup(g, v)
 		return app.focusTo(g, viewRecords)
 	}
+	client := app.state.client
+	if client == nil {
+		return nil
+	}
+	st := app.state.net.status[r.CID]
+	origin := netTrustOrigin(r, st)
+
+	var peer *dirclient.PeerClient
+	var peerErr error
+	if origin == originPeer {
+		peer, peerErr = app.peerFor(r.DirAddr)
+	}
+	rt := networkTrustFromRow(r, st, app.theme, peerErr)
+
 	app.state.recordInfoCID = r.CID
-	app.state.recordInfoText = st.err
-	app.state.recordInfoError = true
+	app.state.recordInfoText = ""
+	app.state.recordInfoError = false
 	app.state.recordInfoLoading = false
 	app.openInfoPopup(g, viewRecords)
+	app.state.recordTrust = rt
+
+	switch {
+	case origin == originNode:
+		app.startTrustFetch(rt, client.TrustSource())
+	case origin == originPeer && peerErr == nil:
+		app.startTrustFetch(rt, peer.TrustSource())
+	}
+	app.renderInfoPopup(g)
 	return nil
+}
+
+// networkTrustFromRow is the recordTrust netRecordToggleInfo opens for row r.
+// peerErr is the peerFor result when the details come from the peer; it is
+// ignored otherwise. It starts no fetch.
+func networkTrustFromRow(r dirclient.NetworkResult, st netSyncEntry, t Theme, peerErr error) *recordTrust {
+	origin := netTrustOrigin(r, st)
+	rt := newRecordTrust(r.CID, nil)
+	key := netTrustKeyOf(r, st)
+	rt.netKey = &key
+	rt.matched = r.Matched
+	state := ""
+	if origin == originNoAddr {
+		state = netStateNoAddress
+	}
+	rt.header, rt.syncErr = netTrustHeader(r, st, t, state, origin == originPeer)
+	switch origin {
+	case originNoAddr:
+		rt.noFetch = true
+	case originPeer:
+		// Always label peer-sourced details, even when the peer gave no ID.
+		rt.peer = strings.TrimSpace(plainText(r.PeerID))
+		if rt.peer == "" {
+			rt.peer = "unknown"
+		}
+		if peerErr != nil {
+			rt.sigs = section[*dirclient.SignatureStatus]{err: peerErr}
+			rt.scans = section[dirclient.ScanResult]{err: peerErr}
+			rt.ident = section[*dirclient.IdentityStatus]{err: peerErr}
+			rt.info = section[*dirclient.RecordInfo]{err: peerErr}
+		}
+	}
+	return rt
+}
+
+// netTrustHeader is a network trust popup's header for row r: the row's sync
+// status, in red with its error when the sync failed, then the row info with
+// the state line. fromPeer says the sections came from the peer, so a synced
+// row adds how to see this node's. syncErr
+// is the raw error, which only errorText reads, for the clipboard.
+func netTrustHeader(r dirclient.NetworkResult, st netSyncEntry, t Theme, state string, fromPeer bool) (header, syncErr string) {
+	header = networkInfoText(r, t, state)
+	switch st.status {
+	case netFailed:
+		return t.Color6 + plainText(st.err) + t.Reset + "\n\n" + header, st.err
+	case netSyncing:
+		return t.Color10 + netStatusSyncing + t.Reset + "\n\n" + header, ""
+	case netSynced:
+		line := netStatusSynced
+		if fromPeer {
+			line += " " + netStatusReopen
+		}
+		return t.Color10 + line + t.Reset + "\n\n" + header, ""
+	}
+	return header, ""
 }
 
 // toggleNetSelected selects or unselects the network row under the cursor.

@@ -411,6 +411,7 @@ func (app *Gui) focusTo(g *gocui.Gui, name string) error {
 	if err != nil {
 		return err
 	}
+	app.setFocusColors(g, name)
 	app.syncHighlight(g, name)
 	app.renderStatus(g)
 	if name != viewPreview {

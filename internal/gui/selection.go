@@ -102,7 +102,7 @@ func (app *Gui) syncSelectionKey(key string) bool {
 // resetSelectionForServerSwitch drops the selection and releases a running
 // batch when the user switches directory servers, whether or not the new
 // connection succeeds. The old batch keeps running against its own client,
-// but its late callbacks are ignored (see batchClientCurrent). Must be called
+// but its late callbacks are ignored (see dirCallCurrent). Must be called
 // on the GUI goroutine.
 func (app *Gui) resetSelectionForServerSwitch() {
 	app.state.selection = nil
@@ -110,11 +110,35 @@ func (app *Gui) resetSelectionForServerSwitch() {
 	app.endBatch(app.state.batchRunning)
 }
 
-// batchClientCurrent reports whether a batch's results still belong on
-// screen: a batch that finishes after a server switch must not touch the new
-// server's rows, selection, or popups. Must be called on the GUI goroutine.
-func (app *Gui) batchClientCurrent(client *dirclient.Client) bool {
-	return client == app.state.client
+// dirCall binds a background record action (delete, publish, unpublish, copy,
+// or a batch of them) to the directory selection it started on: the client to
+// call, and the selection's generation, so its result is applied only while
+// that selection lasts. A token refresh or reconnect replaces the client but
+// keeps the selection, so their results still apply.
+type dirCall struct {
+	client *dirclient.Client
+	gen    uint64
+}
+
+// newDirCall binds an action to the current directory selection; ok is false
+// with no client. Must be called on the GUI goroutine.
+func (app *Gui) newDirCall() (c dirCall, ok bool) {
+	return dirCall{client: app.state.client, gen: app.state.dirGen}, app.state.client != nil
+}
+
+// dirCallCurrent reports whether an action's results still belong on screen:
+// one that finishes after a server switch must not touch the new server's
+// rows, selection, or popups. Must be called on the GUI goroutine.
+func (app *Gui) dirCallCurrent(c dirCall) bool {
+	return c.gen == app.state.dirGen
+}
+
+// dirCallRetired reports whether an action's client was replaced for the same
+// selection (a token refresh) while it ran: its failures may come from the
+// closed connection, so a batch keeps the failed records selected for a
+// retry. Must be called on the GUI goroutine.
+func (app *Gui) dirCallRetired(c dirCall) bool {
+	return c.client != app.state.client
 }
 
 func (app *Gui) isSelected(cid string) bool {
@@ -336,18 +360,18 @@ func (app *Gui) startBatch(g *gocui.Gui, kind batchKind) bool {
 // runBatch executes a confirmed batch in the background. Must be called on
 // the GUI goroutine.
 func (app *Gui) runBatch(kind batchKind, records []*dirclient.RecordSummary) {
-	client := app.state.client
-	if client == nil {
+	call, ok := app.newDirCall()
+	if !ok {
 		return
 	}
 	id := app.beginBatch(fmt.Sprintf("%s 0/%d", kind.progressing(), len(records)))
 	app.renderStatus(app.g)
 
 	if kind == batchDelete {
-		go app.runBatchDelete(client, id, records)
+		go app.runBatchDelete(call, id, records)
 		return
 	}
-	go app.runBatchPublish(client, id, kind, records)
+	go app.runBatchPublish(call, id, kind, records)
 }
 
 // beginBatch marks a new batch as running and returns its ID. Must be called
@@ -378,8 +402,8 @@ func (app *Gui) endBatch(id uint64) {
 	}
 }
 
-func (app *Gui) runBatchDelete(client *dirclient.Client, id uint64, records []*dirclient.RecordSummary) {
-	deleted, failures := deleteEach(context.Background(), records, client.Delete, func(done, total int) {
+func (app *Gui) runBatchDelete(dc dirCall, id uint64, records []*dirclient.RecordSummary) {
+	deleted, failures := deleteEach(context.Background(), records, dc.client.Delete, func(done, total int) {
 		app.g.Update(func(g *gocui.Gui) error {
 			app.updateBatchProgress(id, fmt.Sprintf("%s %d/%d", batchDelete.progressing(), done, total))
 			app.renderStatus(g)
@@ -388,15 +412,19 @@ func (app *Gui) runBatchDelete(client *dirclient.Client, id uint64, records []*d
 	})
 	app.g.Update(func(g *gocui.Gui) error {
 		app.endBatch(id)
-		if !app.batchClientCurrent(client) {
+		if !app.dirCallCurrent(dc) {
 			app.renderStatus(g)
 			return nil
 		}
+		retired := app.dirCallRetired(dc)
 		for _, cid := range deleted {
 			app.removeRecordFromState(cid)
+			delete(app.state.selection, cid)
 		}
 		app.forgetNetSynced(deleted...)
-		app.state.selection = nil
+		if !retired || len(app.state.selection) == 0 {
+			app.state.selection = nil
+		}
 		if len(deleted) > 0 {
 			// Reload the records: pages fetched while the deletes ran, and
 			// deleted records that were selected but not loaded, leave the
@@ -420,7 +448,8 @@ func (app *Gui) runBatchDelete(client *dirclient.Client, id uint64, records []*d
 
 // runBatchPublish publishes or unpublishes records in one RPC. On failure it
 // shows the error and keeps the selection so the batch can be retried.
-func (app *Gui) runBatchPublish(client *dirclient.Client, id uint64, kind batchKind, records []*dirclient.RecordSummary) {
+func (app *Gui) runBatchPublish(dc dirCall, id uint64, kind batchKind, records []*dirclient.RecordSummary) {
+	client := dc.client
 	cids := make([]string, 0, len(records))
 	for _, r := range records {
 		cids = append(cids, r.CID)
@@ -432,7 +461,7 @@ func (app *Gui) runBatchPublish(client *dirclient.Client, id uint64, kind batchK
 	err := call(context.Background(), cids)
 	app.g.Update(func(g *gocui.Gui) error {
 		app.endBatch(id)
-		if !app.batchClientCurrent(client) {
+		if !app.dirCallCurrent(dc) {
 			app.renderStatus(g)
 			return nil
 		}

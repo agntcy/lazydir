@@ -6,6 +6,7 @@ package gui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -195,7 +196,7 @@ func (app *Gui) clearFilter(g *gocui.Gui, v *gocui.View) error {
 }
 
 // recordToggleInfo opens/closes the info popup for the currently highlighted
-// record, fetching details via the directory's PullInfo RPC.
+// record, fetching its trust details and metadata from the directory.
 func (app *Gui) recordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 	if app.state.browse == browseNetwork {
 		return app.netRecordToggleInfo(g, v)
@@ -214,42 +215,22 @@ func (app *Gui) recordToggleInfo(g *gocui.Gui, v *gocui.View) error {
 		return app.focusTo(g, viewRecords)
 	}
 
-	app.state.recordInfoCID = cid
-	app.state.recordInfoText = ""
-	app.state.recordInfoLoading = true
-	app.openInfoPopup(g, viewRecords)
-	// Trust status comes with the summary, so it shows right away and stays
-	// when PullInfo fails.
-	app.state.recordInfoTrust = formatTrustLine(r, app.theme)
-	app.renderInfoPopup(g)
-
-	go app.fetchRecordInfo(cid)
-	return nil
-}
-
-// fetchRecordInfo pulls the record's metadata and fills the info popup with it.
-func (app *Gui) fetchRecordInfo(cid string) {
 	client := app.state.client
 	if client == nil {
-		return
-	}
-
-	info, err := client.PullInfo(context.Background(), cid)
-	app.g.Update(func(g *gocui.Gui) error {
-		if app.state.recordInfoCID != cid {
-			return nil
-		}
-		app.state.recordInfoLoading = false
-		if err != nil {
-			app.state.recordInfoText = err.Error()
-			app.state.recordInfoError = true
-		} else {
-			app.state.recordInfoText = formatRecordInfo(info, app.theme)
-			app.state.recordInfoError = false
-		}
-		app.renderInfoPopup(g)
 		return nil
-	})
+	}
+	app.state.recordInfoCID = cid
+	app.state.recordInfoText = ""
+	app.state.recordInfoError = false
+	app.state.recordInfoLoading = false
+	app.openInfoPopup(g, viewRecords)
+	// The listing's trust status shows right away; the details fill in
+	// section by section.
+	rt := newRecordTrust(cid, r)
+	app.state.recordTrust = rt
+	app.renderInfoPopup(g)
+	app.startTrustFetch(rt, client.TrustSource())
+	return nil
 }
 
 // formatRecordInfo renders a RecordInfo as colored, human-readable lines.
@@ -266,7 +247,7 @@ func formatRecordInfo(info *dirclient.RecordInfo, t Theme) string {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			fmt.Fprintf(&sb, "\n%s%s%s:%s %s", indent1, t.Color1, k, t.Reset, info.Annotations[k])
+			fmt.Fprintf(&sb, "\n%s%s%s:%s %s", indent1, t.Color1, plainText(k), t.Reset, plainText(info.Annotations[k]))
 		}
 	}
 
@@ -274,54 +255,17 @@ func formatRecordInfo(info *dirclient.RecordInfo, t Theme) string {
 		if !first {
 			sb.WriteString("\n")
 		}
-		fmt.Fprintf(&sb, "%sSchema version:%s %s", t.Color4, t.Reset, info.SchemaVersion)
+		fmt.Fprintf(&sb, "%sSchema version:%s %s", t.Color4, t.Reset, plainText(info.SchemaVersion))
 		first = false
 	}
 	if info.CreatedAt != "" {
 		if !first {
 			sb.WriteString("\n")
 		}
-		fmt.Fprintf(&sb, "%sCreated at:%s %s", t.Color3, t.Reset, info.CreatedAt)
+		fmt.Fprintf(&sb, "%sCreated at:%s %s", t.Color3, t.Reset, plainText(info.CreatedAt))
 	}
 
 	return sb.String()
-}
-
-// formatTrustLine renders a record's trust and scan status as the info
-// popup's one-line summary, each item led by its mark.
-func formatTrustLine(rec *dirclient.RecordSummary, t Theme) string {
-	return fmt.Sprintf("%s %sTrusted%s   %s %sVerified%s   %s %sSafe%s",
-		statusMark(rec.Trusted, t), t.Color5, t.Reset,
-		statusMark(rec.Verified, t), t.Color5, t.Reset,
-		scanMark(rec.Scan, t), t.Color5, t.Reset)
-}
-
-// Info popup status marks: a check and a cross in the trust badges' colors,
-// and a dim question mark for a record no scanner reached a verdict on.
-const (
-	markYes     = "✓"
-	markNo      = "✗"
-	markUnknown = "?"
-)
-
-// statusMark is the info popup's colored mark for a true/false status.
-func statusMark(b bool, t Theme) string {
-	if b {
-		return t.Color9 + markYes + t.Reset
-	}
-	return t.Color6 + markNo + t.Reset
-}
-
-// scanMark is the info popup's colored mark for a scan verdict.
-func scanMark(s dirclient.ScanVerdict, t Theme) string {
-	switch s {
-	case dirclient.ScanSafe:
-		return statusMark(true, t)
-	case dirclient.ScanUnsafe:
-		return statusMark(false, t)
-	default:
-		return t.Color10 + markUnknown + t.Reset
-	}
 }
 
 // recordDelete opens a confirmation popup for the currently selected record.
@@ -356,7 +300,9 @@ func (app *Gui) recordDelete(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Delete record", body, func() {
-		go app.deleteRecord(cid)
+		if call, ok := app.newDirCall(); ok {
+			go app.deleteRecord(call, cid)
+		}
 	})
 	return nil
 }
@@ -405,14 +351,15 @@ func (app *Gui) cancelSync() {
 	}
 }
 
-func (app *Gui) deleteRecord(cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-
-	err := client.Delete(context.Background(), cid)
+// deleteRecord deletes cid on the server selected when the user confirmed.
+// A result that lands after a server switch is dropped, so it cannot change
+// the new server's rows or popup.
+func (app *Gui) deleteRecord(dc dirCall, cid string) {
+	err := dc.client.Delete(context.Background(), cid)
 	app.g.Update(func(g *gocui.Gui) error {
+		if !app.dirCallCurrent(dc) {
+			return nil
+		}
 		if err != nil {
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = err.Error()
@@ -421,8 +368,12 @@ func (app *Gui) deleteRecord(cid string) {
 			app.openInfoPopup(g, viewRecords)
 			return nil
 		}
+		restart := app.state.page.deleteRestartsFetch()
 		app.removeRecordFromState(cid)
 		app.forgetNetSynced(cid)
+		if restart {
+			app.startQuery(false)
+		}
 		// The deleted record may have carried the last instance of some
 		// filter values; refetch so they drop out of the pick-lists.
 		app.startFilterValuesFetch(true)
@@ -498,7 +449,9 @@ func (app *Gui) recordPublish(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Publish record", body, func() {
-		go app.publishRecord(cid)
+		if call, ok := app.newDirCall(); ok {
+			go app.publishRecord(call, cid)
+		}
 	})
 	return nil
 }
@@ -529,21 +482,22 @@ func (app *Gui) recordUnpublish(g *gocui.Gui, v *gocui.View) error {
 
 	cid := r.CID
 	app.openConfirmPopup(g, "Unpublish record", body, func() {
-		go app.unpublishRecord(cid)
+		if call, ok := app.newDirCall(); ok {
+			go app.unpublishRecord(call, cid)
+		}
 	})
 	return nil
 }
 
 // publishRecord calls the Publish RPC in the background and flips the record's
 // Published flag on success. On failure it shows the error in the info popup.
-func (app *Gui) publishRecord(cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-
-	err := client.Publish(context.Background(), []string{cid})
+// A result that lands after a server switch is dropped.
+func (app *Gui) publishRecord(dc dirCall, cid string) {
+	err := dc.client.Publish(context.Background(), []string{cid})
 	app.g.Update(func(g *gocui.Gui) error {
+		if !app.dirCallCurrent(dc) {
+			return nil
+		}
 		if err != nil {
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = err.Error()
@@ -560,15 +514,13 @@ func (app *Gui) publishRecord(cid string) {
 
 // unpublishRecord calls the Unpublish RPC in the background and clears the
 // record's Published flag on success. On failure it shows the error in the
-// info popup.
-func (app *Gui) unpublishRecord(cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-
-	err := client.Unpublish(context.Background(), []string{cid})
+// info popup. A result that lands after a server switch is dropped.
+func (app *Gui) unpublishRecord(dc dirCall, cid string) {
+	err := dc.client.Unpublish(context.Background(), []string{cid})
 	app.g.Update(func(g *gocui.Gui) error {
+		if !app.dirCallCurrent(dc) {
+			return nil
+		}
 		if err != nil {
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = err.Error()
@@ -587,9 +539,38 @@ func (app *Gui) unpublishRecord(cid string) {
 // stale sync-status overlay entry, then rebuilds the flat display rows so the
 // deleted record disappears immediately without a refetch.
 func (app *Gui) removeRecordFromState(cid string) {
+	// A deleted record's trust popup closes now, before a reload would go
+	// looking for the record (D53).
+	if rt := app.state.recordTrust; rt != nil && rt.netKey == nil && rt.cid == cid {
+		app.dismissRecordTrust(app.g)
+	}
 	app.state.page.removeRecord(cid)
 	delete(app.state.syncStatus, cid)
+	if app.state.page.loading && len(app.state.page.records) == 0 {
+		// A reload cleared the pages but keeps the rows on screen until it
+		// lands: drop the row in place instead of rebuilding from no pages,
+		// so the list, the cursor and Preview stay on the remaining rows.
+		app.removeDisplayRow(cid)
+		return
+	}
 	app.rebuildRecordRows()
+}
+
+// removeDisplayRow drops cid's row from the rows on screen, keeping the
+// cursor on the row it was on, or on the row that moved into its place.
+func (app *Gui) removeDisplayRow(cid string) {
+	rows := app.state.recordDisplayRows
+	for i, row := range rows {
+		if row.record == nil || row.record.CID != cid {
+			continue
+		}
+		app.state.recordDisplayRows = slices.Delete(rows, i, i+1)
+		if app.state.recordCursor > i {
+			app.state.recordCursor--
+		}
+		break
+	}
+	app.state.recordCursor = min(app.state.recordCursor, max(len(app.state.recordDisplayRows)-1, 0))
 }
 
 func removeRecordByCID(records []*dirclient.RecordSummary, cid string) []*dirclient.RecordSummary {
@@ -607,6 +588,8 @@ func (app *Gui) clearRecordInlineDesc() {
 	app.state.recordInfoText = ""
 	app.state.recordInfoError = false
 	app.state.recordInfoLoading = false
+	app.state.recordTrust.stop()
+	app.state.recordTrust = nil
 }
 
 // ── Clipboard (copy-paste between nodes) ─────────────────────────────────────

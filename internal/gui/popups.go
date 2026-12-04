@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/agntcy/lazydir/internal/dirclient"
@@ -29,8 +30,24 @@ func (app *Gui) showPopup(g *gocui.Gui, name string) {
 	v.Visible = true
 	_, _ = g.SetViewOnTop(name)
 	_, _ = g.SetCurrentView(name)
+	app.setFocusColors(g, name)
 	app.syncHighlight(g, name)
 	app.renderStatus(g)
+}
+
+// setFocusColors sets the focus frame and title colors for the view that
+// just took focus: the info popup's own colors, which show whether it holds
+// an error, else the theme's active border color.
+func (app *Gui) setFocusColors(g *gocui.Gui, target string) {
+	g.SelFrameColor = app.theme.ActiveBorderColor
+	g.SelFgColor = app.theme.ActiveBorderColor
+	if target != viewInfoPopup {
+		return
+	}
+	if v, err := g.View(viewInfoPopup); err == nil && v.Visible {
+		g.SelFrameColor = v.FrameColor
+		g.SelFgColor = v.TitleColor
+	}
 }
 
 // hidePopup hides a popup view and restores focus to the previously active view.
@@ -40,13 +57,16 @@ func (app *Gui) hidePopup(g *gocui.Gui, name string) {
 		return
 	}
 	v.Visible = false
-	g.SelFrameColor = app.theme.ActiveBorderColor
-	g.SelFgColor = app.theme.ActiveBorderColor
 	target := app.state.popupPrevView
 	if target == "" {
 		target = viewRecords
 	}
 	_, _ = g.SetCurrentView(target)
+	app.setFocusColors(g, target)
+	if target == viewInfoPopup {
+		// Back on the info popup: closing it must not return focus to itself.
+		app.state.popupPrevView = app.state.infoPopupPanel
+	}
 	app.syncHighlight(g, target)
 	app.renderStatus(g)
 }
@@ -127,7 +147,10 @@ func (app *Gui) menuClose(g *gocui.Gui, v *gocui.View) error {
 
 func (app *Gui) infoPopupClose(g *gocui.Gui, v *gocui.View) error {
 	target := app.state.popupPrevView
-	if target == "" {
+	if target == "" || target == viewInfoPopup {
+		target = app.state.infoPopupPanel
+	}
+	if target == "" || target == viewInfoPopup {
 		target = viewRecords
 	}
 	_ = app.closeInfoPopup(g, v)
@@ -158,14 +181,25 @@ func (app *Gui) openInfoPopup(g *gocui.Gui, sourcePanel string) {
 	if cv := g.CurrentView(); cv != nil && cv.Name() != viewInfoPopup {
 		app.state.popupPrevView = cv.Name()
 	}
+	// Another panel's popup replaces this one: drop the other panel's popup
+	// state, so its i toggle does not take the new popup for its own. The
+	// panel opening the popup has already filled in its own state.
+	if sourcePanel != viewRecords {
+		app.clearRecordInlineDesc()
+	} else {
+		app.state.recordTrust.stop()
+		app.state.recordTrust = nil // only the record info toggle sets it
+	}
+	if sourcePanel != viewFilters {
+		app.clearInlineDesc()
+	}
 	app.state.infoPopupPanel = sourcePanel
-	app.state.recordInfoTrust = "" // only the record info toggle sets it
 	ipv.Clear()
 	_ = ipv.SetOrigin(0, 0)
 	ipv.Visible = true
-	app.renderInfoPopup(g)
 	_, _ = g.SetViewOnTop(viewInfoPopup)
 	_, _ = g.SetCurrentView(viewInfoPopup)
+	app.renderInfoPopup(g)
 }
 
 func (app *Gui) closeInfoPopup(g *gocui.Gui, v *gocui.View) error {
@@ -229,6 +263,7 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 	case viewRecords:
 		text, isErr := app.recordInfoBody(app.theme.Color4 + "loading…" + app.theme.Reset)
 		fmt.Fprint(ipv, text)
+		app.state.infoPopupWrapW = app.infoPopupMaxWidth()
 		hasError = isErr
 	}
 
@@ -242,25 +277,50 @@ func (app *Gui) renderInfoPopup(g *gocui.Gui) {
 		ipv.FrameColor = gocui.ColorGreen
 		ipv.TitleColor = gocui.ColorGreen
 	}
-	g.SelFrameColor = ipv.FrameColor
-	g.SelFgColor = ipv.TitleColor
+	// The focus colors belong to the focused view: a section landing while
+	// another view has focus must not recolor it.
+	if cv := g.CurrentView(); cv != nil && cv.Name() == viewInfoPopup {
+		g.SelFrameColor = ipv.FrameColor
+		g.SelFgColor = ipv.TitleColor
+	}
 }
 
-// recordInfoBody is the Records info popup's text: loading (while a fetch
-// runs) or recordInfoText, then the trust line, if any. It reports whether
-// the text is an error.
+// recordInfoBody is the Records info popup's text: the open record's trust
+// details, else loading (while a fetch runs) or recordInfoText. It reports
+// whether the text holds an error.
 func (app *Gui) recordInfoBody(loading string) (string, bool) {
-	text, isErr := app.state.recordInfoText, app.state.recordInfoError
+	if rt := app.state.recordTrust; rt != nil && rt.cid == app.state.recordInfoCID {
+		return hangWrap(rt.rendered(app.theme), app.infoPopupMaxWidth()), rt.errorText() != ""
+	}
 	if app.state.recordInfoLoading {
-		text, isErr = loading, false
+		return loading, false
 	}
-	if app.state.recordInfoTrust != "" {
-		if text != "" {
-			text += "\n"
-		}
-		text += app.state.recordInfoTrust
+	return app.state.recordInfoText, app.state.recordInfoError
+}
+
+// rewrapInfoPopup writes the Records info popup again, keeping its scroll
+// position, when its text was wrapped for another width than maxW: after a
+// resize the old line breaks would no longer match the popup's size.
+func (app *Gui) rewrapInfoPopup(g *gocui.Gui, maxW int) {
+	if app.state.infoPopupPanel == viewRecords && app.state.infoPopupWrapW != maxW {
+		app.refreshTrustPopup(g)
 	}
-	return text, isErr
+}
+
+// infoPopupMaxWidth is the widest the info popup's text can be, the same
+// bound layout sizes the popup with; 0 before the GUI exists.
+func (app *Gui) infoPopupMaxWidth() int {
+	if app.g == nil {
+		return 0
+	}
+	maxX, _ := app.g.Size()
+	return infoPopupMaxWidth(maxX, app.leftColumnWidth(maxX))
+}
+
+// infoPopupMaxWidth is the info popup's widest text: the right column,
+// less the popup's frame.
+func infoPopupMaxWidth(maxX, rightX0 int) int {
+	return maxX - 1 - rightX0 - 2
 }
 
 // infoPopupCopyError copies the current error message to the system clipboard.
@@ -283,7 +343,9 @@ func (app *Gui) infoPopupCopyError(g *gocui.Gui, v *gocui.View) error {
 			errText = app.state.filters.inlineDescText
 		}
 	case viewRecords:
-		if app.state.recordInfoError {
+		if rt := app.state.recordTrust; rt != nil && rt.cid == app.state.recordInfoCID {
+			errText = rt.errorText()
+		} else if app.state.recordInfoError {
 			errText = app.state.recordInfoText
 		}
 	}
@@ -315,6 +377,7 @@ func (app *Gui) openHelp(g *gocui.Gui, v *gocui.View) error {
 	}
 	hv.Visible = true
 	_, _ = g.SetCurrentView(viewHelp)
+	app.setFocusColors(g, viewHelp)
 	_, _ = g.SetViewOnTop(viewHelp)
 	return nil
 }
@@ -356,14 +419,22 @@ func (app *Gui) doCopyRecordJSON() {
 	if r == nil || r.CID == "" {
 		return
 	}
-	go app.fetchAndCopyJSON(r.CID)
+	if call, ok := app.newDirCall(); ok {
+		go app.fetchAndCopyJSON(call, r.CID)
+	}
 }
 
-func (app *Gui) fetchAndCopyJSON(cid string) {
+// fetchAndCopyJSON pulls cid's JSON from the server selected when y was
+// pressed and copies it. A failure that lands after a server switch is
+// dropped.
+func (app *Gui) fetchAndCopyJSON(dc dirCall, cid string) {
 	ctx := context.Background()
-	jsonStr, err := app.state.client.PullJSON(ctx, cid)
+	jsonStr, err := dc.client.PullJSON(ctx, cid)
 	if err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
+			if !app.dirCallCurrent(dc) {
+				return nil
+			}
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = "Failed to fetch record: " + err.Error()
 			app.state.recordInfoError = true
@@ -375,6 +446,9 @@ func (app *Gui) fetchAndCopyJSON(cid string) {
 	}
 	if err := writeClipboard(jsonStr); err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
+			if !app.dirCallCurrent(dc) {
+				return nil
+			}
 			app.state.recordInfoCID = cid
 			app.state.recordInfoText = "Failed to copy: " + err.Error()
 			app.state.recordInfoError = true
@@ -543,4 +617,138 @@ func writeClipboard(text string) error {
 	}
 	cmd.Stdin = strings.NewReader(text)
 	return cmd.Run()
+}
+
+// cursorRecordCID is the CID of the highlighted Records row, "" when none.
+func (app *Gui) cursorRecordCID() string {
+	if app.state.browse == browseNetwork {
+		r, _ := app.netCursorRow()
+		return r.CID
+	}
+	rows := app.state.recordDisplayRows
+	if c := app.state.recordCursor; c >= 0 && c < len(rows) && rows[c].record != nil {
+		return rows[c].record.CID
+	}
+	return ""
+}
+
+// dismissStaleRecordTrust closes the trust popup when the highlighted row is
+// no longer its record: the cursor moved, or the row went away.
+func (app *Gui) dismissStaleRecordTrust(g *gocui.Gui) {
+	rt := app.state.recordTrust
+	if rt == nil {
+		return
+	}
+	if app.cursorRecordCID() != rt.cid {
+		// A reload may not have brought the record back yet: wait for it. A
+		// row still on screen refreshes below even while a reload runs.
+		if rt.netKey != nil && app.state.net.loading {
+			return // the search reloads: judge the row once its results land
+		}
+		if rt.netKey == nil && app.state.page.loading && len(app.state.recordDisplayRows) == 0 {
+			return // the list reloads: rebuildRecordRows finds the record when the page lands
+		}
+		app.dismissRecordTrust(g)
+		return
+	}
+	// The record is still listed: refresh only the listing's marks, in memory.
+	// The sections stay as fetched when i was pressed (D39, D53).
+	switch {
+	case rt.netKey != nil:
+		r, _ := app.netCursorRow()
+		if rt.peer != "" && (r.PeerID != rt.netKey.peer || r.DirAddr != rt.netKey.addr) {
+			// The search now lists this CID from another peer: the sections
+			// describe the first peer's copy, so they no longer belong to
+			// this row. Refreshing only the header would mix the two.
+			app.dismissRecordTrust(g)
+			return
+		}
+		st := app.state.net.status[r.CID]
+		if netTrustKeyOf(r, st) != *rt.netKey || !slices.Equal(rt.matched, r.Matched) {
+			// A sync finished or failed, or the search matched otherwise:
+			// update the header; the sections and the peer label stay as
+			// fetched. The state line describes what the popup holds: a
+			// popup that fetched nothing says why, and one that fetched
+			// never claims the row has no address to fetch from.
+			state := ""
+			key := netTrustKeyOf(r, st)
+			switch {
+			case rt.noFetch:
+				state = netStateNotFetched
+				if key.origin == originNoAddr {
+					state = netStateNoAddress
+				}
+			case rt.peer == "" && key.origin != originNode:
+				// The details came from this node's copy, which is gone.
+				state = netStateNodeCopyGone
+				if key.origin == originPeer {
+					state += " " + netStateAskPeer
+				}
+			}
+			rt.header, rt.syncErr = netTrustHeader(r, st, app.theme, state, rt.peer != "")
+			rt.netKey, rt.matched = &key, r.Matched
+			rt.body = ""
+			app.refreshTrustPopup(g)
+		}
+	case rt.summary != nil && app.state.browse == browseLocal:
+		// A refreshed listing can change the marks of the same record.
+		if cur := app.cursorRecord(); cur != nil && summaryFromRecord(cur) != summaryFromRecord(rt.summary) {
+			rt.summary = cur
+			rt.body = ""
+			app.refreshTrustPopup(g)
+		}
+	}
+}
+
+// trustPopupFollowsLocalRecord reports whether a local record's trust popup
+// is open, so a reload of the list keeps the cursor on that record.
+func (app *Gui) trustPopupFollowsLocalRecord() bool {
+	rt := app.state.recordTrust
+	return rt != nil && rt.netKey == nil && app.state.browse == browseLocal
+}
+
+// dismissRecordTrust drops the open Records trust popup, so a server switch,
+// token refresh, reconnect or browse-mode switch cannot keep the previous
+// source's verdicts up or let in-flight fetches land: a nil recordTrust makes
+// applySection drop them. Focus returns without focusTo, which would start a
+// preview against the client about to close. Must run on the GUI goroutine.
+func (app *Gui) dismissRecordTrust(g *gocui.Gui) {
+	if app.state.recordTrust == nil {
+		return
+	}
+	var ipv *gocui.View
+	if g != nil {
+		ipv, _ = g.View(viewInfoPopup)
+	}
+	if ipv == nil || !ipv.Visible || app.state.infoPopupPanel != viewRecords {
+		app.clearRecordInlineDesc()
+		return
+	}
+	focused := false
+	if cv := g.CurrentView(); cv != nil && cv.Name() == viewInfoPopup {
+		focused = true
+	}
+	target := app.state.popupPrevView
+	if target == "" || target == viewInfoPopup {
+		target = viewRecords
+	}
+	ipv.Visible = false
+	ipv.FrameColor = gocui.ColorDefault
+	ipv.TitleColor = gocui.ColorDefault
+	g.SelFrameColor = app.theme.ActiveBorderColor
+	g.SelFgColor = app.theme.ActiveBorderColor
+	app.clearRecordInlineDesc()
+	app.clearInlineDesc()
+	app.state.infoPopupPanel = ""
+	if !focused {
+		// Do not leave another popup restoring focus to the view just hidden.
+		if app.state.popupPrevView == viewInfoPopup {
+			app.state.popupPrevView = target
+		}
+		return
+	}
+	app.state.popupPrevView = ""
+	_, _ = g.SetCurrentView(target)
+	app.syncHighlight(g, target)
+	app.renderStatus(g)
 }

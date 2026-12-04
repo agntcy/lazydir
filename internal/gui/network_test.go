@@ -907,3 +907,21 @@ func TestWaitForIndexed(t *testing.T) {
 		t.Error("timeout did not interrupt the stalled check")
 	}
 }
+
+func TestNetTrustOrigin(t *testing.T) {
+	t.Parallel()
+
+	withAddr := dirclient.NetworkResult{CID: "c", DirAddr: "peer:8888"}
+	if got := netTrustOrigin(withAddr, netSyncEntry{status: netSynced}); got != originNode {
+		t.Errorf("synced = %v, want originNode", got)
+	}
+	if got := netTrustOrigin(withAddr, netSyncEntry{}); got != originPeer {
+		t.Errorf("unsynced with address = %v, want originPeer", got)
+	}
+	if got := netTrustOrigin(dirclient.NetworkResult{CID: "c"}, netSyncEntry{}); got != originNoAddr {
+		t.Errorf("unsynced without address = %v, want originNoAddr", got)
+	}
+	if got := netTrustOrigin(withAddr, netSyncEntry{status: netFailed, err: "x"}); got != originPeer {
+		t.Errorf("failed with address = %v, want originPeer", got)
+	}
+}
