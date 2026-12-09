@@ -216,11 +216,17 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 
 	// ── Popups — positioned in the preview (right) column ────────────────
 
+	// The trust popup describes the highlighted record only. Checking on every
+	// layout pass, not only where the Records view redraws, covers every path
+	// that moves the cursor or changes the rows; checking before the popup is
+	// sized and the Preview dimmed lets this pass draw the result.
+	g.dismissStaleRecordTrust(gui)
+
 	// Info popup — sized to content, positioned in the right column.
 	ipX0, ipY0, ipX1, ipY1 := 0, -10, 10, -1
 	if ipv, _ := gui.View(viewInfoPopup); ipv != nil && ipv.Visible {
 		ipText := g.infoPopupText()
-		ipMaxW := maxX - 1 - rightX0 - 2
+		ipMaxW := infoPopupMaxWidth(maxX, rightX0)
 		ipCW, ipCH := popupContentSize(ipText, ipMaxW)
 		ipX0, ipY0, ipX1, ipY1 = popupRect(gui, g.state.infoPopupPanel,
 			ipCW, ipCH, rightX0, maxX, panelBottom, dirY0, filtersY0, recordY0)
@@ -235,6 +241,7 @@ func (g *Gui) layout(gui *gocui.Gui) error {
 		v.Wrap = true
 		v.Visible = false
 	}
+	g.rewrapInfoPopup(gui, infoPopupMaxWidth(maxX, rightX0))
 
 	// Copy-menu popup — positioned in the right column, sized from menu options.
 	cmX0, cmY0, cmX1, cmY1 := 0, -6, 28, -1

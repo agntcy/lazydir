@@ -15,7 +15,11 @@ import (
 // ── Filters panel handlers ────────────────────────────────────────────────────
 
 func (app *Gui) filterMouseClick(g *gocui.Gui, v *gocui.View) error {
-	app.hideInfoPopupIfVisible(g)
+	// A record's trust popup stays open, as for a keyboard toggle: the reload
+	// keeps it on its record or closes it (D53). Other info popups close.
+	if app.state.recordTrust == nil {
+		app.hideInfoPopupIfVisible(g)
+	}
 	if err := app.focusTo(g, viewFilters); err != nil {
 		return err
 	}

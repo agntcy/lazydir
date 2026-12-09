@@ -80,7 +80,7 @@ var perPanelBindings = map[string]panelBindings{
 			{keyNavigate, hintNavigate, true},
 			{keyEnter, "open preview", true},
 			{"/", "filter by name", true},
-			{"i", "toggle record info", true},
+			{"i", "record trust info", true},
 			{"y", "yank/copy options", true},
 			{keySpace, "select record", true},
 			{"ctrl+a", "select all loaded", false},
@@ -171,7 +171,7 @@ var networkRecordsBindings = panelBindings{
 	bindings: []binding{
 		{keyNavigate, hintNavigate, true},
 		{keyEnter, "open preview", true},
-		{"i", "sync failure info", false},
+		{"i", "record trust info", true},
 		{keySpace, "select record", true},
 		{"ctrl+a", "select all", false},
 		{"S", "sync record / selection", true},

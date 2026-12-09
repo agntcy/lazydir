@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -92,6 +93,7 @@ type appState struct {
 	dirError         string
 	dirLastCfg       *dirclient.Config
 	client           *dirclient.Client
+	dirGen           uint64 // counts directory selections; see dirCall
 	dirReconnStop    chan struct{}
 
 	// Local daemon. daemonStarting is set while a daemon lazydir started is
@@ -157,11 +159,12 @@ type appState struct {
 	cancelLoad context.CancelFunc
 
 	// inline record info toggle (records panel)
-	recordInfoCID     string // CID of the record whose info is expanded, "" if none
-	recordInfoText    string // cached description text
-	recordInfoError   bool   // true when recordInfoText is an error message
-	recordInfoTrust   string // record info toggle's trust line, shown below recordInfoText
-	recordInfoLoading bool   // fetch in progress
+	recordInfoCID     string       // CID of the record whose info is expanded, "" if none
+	recordInfoText    string       // cached description text
+	recordInfoError   bool         // true when recordInfoText is an error message
+	recordInfoLoading bool         // fetch in progress
+	infoPopupWrapW    int          // the width the info popup's text was wrapped at when written
+	recordTrust       *recordTrust // trust details of the record whose info is open, nil if none
 
 	// distinct values usable as filter options for each category, as returned
 	// by the server's ListFilterValues RPC (complete and present-only). Empty
@@ -416,6 +419,7 @@ func (app *Gui) connect(cfg dirclient.Config) {
 				c.Close() // the user switched servers during the ping
 				return nil
 			}
+			app.dismissRecordTrust(g)
 			app.stopReconnectLoop()
 			if app.state.client != nil {
 				app.state.client.Close()
@@ -439,6 +443,7 @@ func (app *Gui) connect(cfg dirclient.Config) {
 			c.Close() // the user switched servers meanwhile
 			return nil
 		}
+		app.dismissRecordTrust(g)
 		app.stopReconnectLoop()
 		if app.state.client != nil {
 			app.state.client.Close()
@@ -500,6 +505,14 @@ func (app *Gui) stopReconnectLoop() {
 		close(app.state.dirReconnStop)
 		app.state.dirReconnStop = nil
 	}
+}
+
+// dirHealthCurrent reports whether a health loop's result still belongs on
+// screen: the loop was not stopped and the server not switched while it dialed
+// or refreshed a token, so it must not install the old server's client, report
+// its errors, or start its authentication. Must be called on the GUI goroutine.
+func (app *Gui) dirHealthCurrent(stop chan struct{}, addr string) bool {
+	return app.state.dirReconnStop == stop && app.state.serverAddr == addr
 }
 
 func (app *Gui) dirHealthLoop(stop chan struct{}) {
@@ -629,6 +642,9 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 			if err != nil || token == "" {
 				// No valid cached token — trigger interactive re-auth.
 				app.g.Update(func(g *gocui.Gui) error {
+					if !app.dirHealthCurrent(stop, cfg.ServerAddress) {
+						return nil
+					}
 					app.state.dirStatus = connFailed
 					app.state.dirError = "OIDC token expired"
 					app.renderDirectory(g)
@@ -644,6 +660,9 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 		c, err := dirclient.Connect(context.Background(), cfg)
 		if err != nil {
 			app.g.Update(func(g *gocui.Gui) error {
+				if !app.dirHealthCurrent(stop, cfg.ServerAddress) {
+					return nil
+				}
 				prev := app.state.dirStatus
 				app.state.dirStatus = connFailed
 				app.state.dirError = err.Error()
@@ -657,7 +676,7 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 		}
 
 		app.g.Update(func(g *gocui.Gui) error {
-			if app.state.client != nil {
+			if app.state.client != nil || !app.dirHealthCurrent(stop, cfg.ServerAddress) {
 				c.Close()
 				return nil
 			}
@@ -722,6 +741,7 @@ func (app *Gui) tryOIDCTokenRefresh(
 			c.Close()
 			return nil
 		}
+		app.dismissRecordTrust(g)
 		snap.client.Close()
 		app.closePeers()
 		app.state.client = c
@@ -851,7 +871,18 @@ func (app *Gui) startQuery(resetCursor bool) {
 		app.renderStatus(app.g)
 	}
 
+	// An open trust popup stays open across the reload: rebuildRecordRows puts
+	// the cursor back on its record when the pages land, and the popup closes
+	// if the record is no longer listed (D53). Its record may sit on a page the
+	// user loaded by scrolling, so the reload reads on until the record turns
+	// up, up to the loaded depth plus one page (D56).
+	depth := app.reloadDepth()
+	followCID := ""
+	if app.trustPopupFollowsLocalRecord() {
+		followCID = app.state.recordTrust.cid
+	}
 	app.state.page.reset()
+	app.state.page.loadedDepth = depth
 	app.state.queryGen++
 	app.state.page.loading = true
 	if resetCursor {
@@ -870,12 +901,19 @@ func (app *Gui) startQuery(resetCursor bool) {
 	app.state.cancelLoad = cancel
 
 	go func() {
-		page, err := client.ListSummaries(ctx, queries, uint32(pageSize), 0)
+		page, err := listUntilRecord(func(limit, offset uint32) (*dirclient.SummaryPage, error) {
+			return client.ListSummaries(ctx, queries, limit, offset)
+		}, pageSize, followCID, depth+pageSize)
 		app.g.Update(func(g *gocui.Gui) error {
 			if ctx.Err() != nil {
 				return nil // superseded by a newer query
 			}
+			if err == nil && app.reloadMissedPopup(followCID, page) {
+				app.startQuery(false) // still loading: keeps loadedDepth
+				return nil
+			}
 			app.state.page.loading = false
+			app.state.page.loadedDepth = 0 // the pages landing now are the loaded depth
 			if err != nil {
 				// Surface the failure in a Records popup, so it is not
 				// mistaken for an empty result, and start the
@@ -898,6 +936,64 @@ func (app *Gui) startQuery(resetCursor bool) {
 			return nil
 		})
 	}()
+}
+
+// reloadDepth is how many records a reload must be able to read through to
+// follow an open trust popup: the records loaded by scrolling, or still on
+// screen during a silent reload. A reload that supersedes another, which has
+// already cleared the pages, or a delete that rebuilt the rows meanwhile,
+// keeps the depth the first one recorded. Must be called on the GUI
+// goroutine, before the pages are reset.
+func (app *Gui) reloadDepth() int {
+	d := max(len(app.state.page.records), len(app.state.recordDisplayRows))
+	if app.state.page.loading {
+		d = max(d, app.state.page.loadedDepth)
+	}
+	return d
+}
+
+// reloadMissedPopup reports whether a trust popup opened while the reload was
+// in flight, on a record the reload did not read through, and the record may
+// still be on a later page: the reload must start over to follow it. The new
+// reload follows the popup, so it does not start over again. Must be called
+// on the GUI goroutine.
+func (app *Gui) reloadMissedPopup(followCID string, page *dirclient.SummaryPage) bool {
+	if !app.trustPopupFollowsLocalRecord() || !page.HasMore {
+		return false
+	}
+	cid := app.state.recordTrust.cid
+	return cid != followCID && !slices.ContainsFunc(page.Records, func(r *dirclient.RecordSummary) bool {
+		return r != nil && r.CID == cid
+	})
+}
+
+// listUntilRecord reads the first page, then further pages while cid is set,
+// not yet read, and more pages remain, until depth records are read; the last
+// page asks only for what is left of depth. It returns the pages read as one
+// page. A page that adds no records ends the reading, so a server that does
+// not advance cannot loop.
+func listUntilRecord(fetch func(limit, offset uint32) (*dirclient.SummaryPage, error), pageSize int, cid string, depth int) (*dirclient.SummaryPage, error) {
+	page, err := fetch(uint32(pageSize), 0)
+	if err != nil || cid == "" {
+		return page, err
+	}
+	has := func(recs []*dirclient.RecordSummary) bool {
+		return slices.ContainsFunc(recs, func(r *dirclient.RecordSummary) bool { return r != nil && r.CID == cid })
+	}
+	for found := has(page.Records); !found && page.HasMore && len(page.Records) > 0 && len(page.Records) < depth; {
+		limit := min(pageSize, depth-len(page.Records))
+		next, err := fetch(uint32(limit), uint32(len(page.Records))) //nolint:gosec // both bounded by depth
+		if err != nil {
+			return nil, err
+		}
+		page.HasMore, page.Total = next.HasMore, next.Total
+		if len(next.Records) == 0 {
+			break
+		}
+		found = has(next.Records)
+		page.Records = append(page.Records, next.Records...)
+	}
+	return page, nil
 }
 
 // showRecordsError opens the Records info popup with a listing error. Must be
@@ -1156,6 +1252,14 @@ func (app *Gui) rebuildRecordRows() {
 		rows = append(rows, recordDisplayRow{record: r})
 	}
 	app.state.recordDisplayRows = rows
+	if app.trustPopupFollowsLocalRecord() {
+		for i, r := range rows {
+			if r.record != nil && r.record.CID == app.state.recordTrust.cid {
+				app.state.recordCursor = i
+				break
+			}
+		}
+	}
 	if max := len(rows) - 1; app.state.recordCursor > max {
 		app.state.recordCursor = max
 	}
@@ -1198,6 +1302,7 @@ func (app *Gui) openInput(title, initialValue string, onConfirm func(string), on
 	iv.RenderTextArea()
 
 	_, _ = app.g.SetCurrentView(viewInput)
+	app.setFocusColors(app.g, viewInput)
 }
 
 // closeInput hides the input prompt and restores focus to the previous view.

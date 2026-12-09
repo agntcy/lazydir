@@ -127,12 +127,23 @@ func TestResetSelectionForServerSwitch(t *testing.T) {
 	}
 }
 
-func TestBatchClientCurrent(t *testing.T) {
-	old, current := &dirclient.Client{}, &dirclient.Client{}
+func TestDirCallCurrent(t *testing.T) {
 	app := &Gui{}
-	app.state.client = current
-	if !app.batchClientCurrent(current) || app.batchClientCurrent(old) {
-		t.Fatal("batchClientCurrent must match only the connected client")
+	if _, ok := app.newDirCall(); ok {
+		t.Fatal("bound an action with no client")
+	}
+	app.state.client = &dirclient.Client{}
+	call, _ := app.newDirCall()
+	app.state.client = &dirclient.Client{} // a token refresh or reconnect
+	if !app.dirCallCurrent(call) {
+		t.Error("a new client for the same selection dropped the result")
+	}
+	if !app.dirCallRetired(call) {
+		t.Error("a replaced client is not reported retired, so a batch would clear its failed records")
+	}
+	app.state.dirGen++ // connectToDirectory: a server switch
+	if app.dirCallCurrent(call) {
+		t.Error("a result from before the server switch still applies")
 	}
 }
 
@@ -308,36 +319,9 @@ func TestTrustBadges(t *testing.T) {
 	}
 }
 
-func TestFormatTrustLine(t *testing.T) {
-	tests := []struct {
-		rec  dirclient.RecordSummary
-		want string
-	}{
-		{dirclient.RecordSummary{}, "✗ Trusted   ✗ Verified   ? Safe"},
-		{dirclient.RecordSummary{Trusted: true, Verified: true, Scan: dirclient.ScanSafe}, "✓ Trusted   ✓ Verified   ✓ Safe"},
-		{dirclient.RecordSummary{Scan: dirclient.ScanUnsafe}, "✗ Trusted   ✗ Verified   ✗ Safe"},
-	}
-	for _, tt := range tests {
-		raw := formatTrustLine(&tt.rec, defaultTheme)
-		if got := stripANSI(raw); got != tt.want {
-			t.Errorf("trust line = %q, want %q", got, tt.want)
-		}
-		if !strings.Contains(raw, defaultTheme.Color5+"Trusted"+defaultTheme.Reset) {
-			t.Errorf("Trusted label not in Color5: %q", raw)
-		}
-		// Marks share the row badges' colors.
-		if tt.rec.Trusted && !strings.Contains(raw, defaultTheme.Color9+markYes) {
-			t.Errorf("check mark not in Color9: %q", raw)
-		}
-		if !tt.rec.Trusted && !strings.Contains(raw, defaultTheme.Color6+markNo) {
-			t.Errorf("cross not in Color6: %q", raw)
-		}
-	}
-}
-
 func TestFormatRecordInfo_NoTrustLine(t *testing.T) {
-	// The trust line is rendered separately so it survives a PullInfo error
-	// and stays out of a copied error message.
+	// formatRecordInfo renders metadata only; it never includes a trust line,
+	// which formatRecordTrust renders.
 	got := stripANSI(formatRecordInfo(&dirclient.RecordInfo{CID: "bafy", SchemaVersion: "1.0.0"}, defaultTheme))
 	if got != "Schema version: 1.0.0" {
 		t.Fatalf("info = %q", got)
@@ -345,24 +329,17 @@ func TestFormatRecordInfo_NoTrustLine(t *testing.T) {
 }
 
 func TestRecordInfoBody(t *testing.T) {
+	// Without trust details the body is the loading text or recordInfoText.
 	app := &Gui{}
-	app.state.recordInfoTrust = "TRUST"
-
 	app.state.recordInfoLoading = true
-	if got, isErr := app.recordInfoBody("loading"); got != "loading\nTRUST" || isErr {
+	if got, isErr := app.recordInfoBody("loading"); got != "loading" || isErr {
 		t.Errorf("loading body = %q, %v", got, isErr)
 	}
 
-	// A PullInfo error keeps the trust line, which the summary already holds.
 	app.state.recordInfoLoading = false
 	app.state.recordInfoText, app.state.recordInfoError = "pull failed", true
-	if got, isErr := app.recordInfoBody("loading"); got != "pull failed\nTRUST" || !isErr {
+	if got, isErr := app.recordInfoBody("loading"); got != "pull failed" || !isErr {
 		t.Errorf("error body = %q, %v", got, isErr)
-	}
-
-	app.state.recordInfoTrust = ""
-	if got, _ := app.recordInfoBody("loading"); got != "pull failed" {
-		t.Errorf("body without trust line = %q", got)
 	}
 }
 
@@ -460,5 +437,21 @@ func TestRowScroll(t *testing.T) {
 					tt.cursor, tt.height, tt.viewH, origin, line, tt.wantOrigin, tt.wantLine)
 			}
 		})
+	}
+}
+
+func TestDirHealthCurrent(t *testing.T) {
+	app := &Gui{}
+	stop := make(chan struct{})
+	app.state.dirReconnStop, app.state.serverAddr = stop, "a:8888"
+	if !app.dirHealthCurrent(stop, "a:8888") {
+		t.Fatal("the running loop is not current")
+	}
+	if app.dirHealthCurrent(make(chan struct{}), "a:8888") {
+		t.Error("a stopped loop is current")
+	}
+	app.state.serverAddr = "b:8888" // switched while the loop dialed
+	if app.dirHealthCurrent(stop, "a:8888") {
+		t.Error("a loop for the old server is current")
 	}
 }

@@ -104,6 +104,21 @@ func TestNetwork_SearchPreviewSync(t *testing.T) {
 		t.Fatalf("peer PullJSON(%s) missing record name %q", cid, name)
 	}
 
+	// The info popup's trust details for an unsynced row come from the peer.
+	src := peer.TrustSource()
+	if _, err := src.Signatures(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+		t.Errorf("peer Signatures(%s): %v", cid, err)
+	}
+	if _, err := src.ScanReports(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+		t.Errorf("peer ScanReports(%s): %v", cid, err)
+	}
+	if _, err := src.IdentityStatus(ctx, cid); err != nil && !dirclient.IsUnsupported(err) {
+		t.Errorf("peer IdentityStatus(%s): %v", cid, err)
+	}
+	if info, err := src.Info(ctx, cid); err != nil || info.CID != cid {
+		t.Errorf("peer Info(%s) = %+v, %v", cid, info, err)
+	}
+
 	local, err := c.LocalCIDs(ctx, queries)
 	if err != nil {
 		t.Fatalf("LocalCIDs before sync: %v", err)
