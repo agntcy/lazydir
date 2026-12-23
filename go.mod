@@ -2,8 +2,6 @@ module github.com/agntcy/lazydir
 
 go 1.27.4
 
-replace github.com/ThalesIgnite/crypto11 => github.com/ThalesGroup/crypto11 v1.6.1
-
 require (
 	github.com/agntcy/dir/api v1.9.2
 	github.com/agntcy/dir/client v1.9.2
