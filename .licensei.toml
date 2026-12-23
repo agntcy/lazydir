@@ -29,6 +29,7 @@ ignored = [
   "google.golang.org/protobuf",
   "github.com/muhlemmer/gu",
   "gitlab.com/gitlab-org/api/client-go",
+  "gitlab.com/gitlab-org/api/client-go/v3",
   "github.com/xeipuuv/gojsonpointer",
   "github.com/xeipuuv/gojsonreference",
   "github.com/xeipuuv/gojsonschema",
