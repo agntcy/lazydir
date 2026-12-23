@@ -8,7 +8,7 @@ vars:
   BINARY: "{{ .BIN_DIR }}/lazydir"
   GOLANGCI_LINT_VERSION: "2.14.0"
   GOLANGCI_LINT_BIN: "{{ .BIN_DIR }}/golangci-lint-{{ .GOLANGCI_LINT_VERSION }}"
-  DIRCTL_VERSION: "1.9.0"
+  DIRCTL_VERSION: "1.9.2"
   DIRCTL_BIN: "{{ .BIN_DIR }}/dirctl"
   DEV_NETWORK_DIR: "{{ .ROOT_DIR }}/.bin/dirnet"
 
@@ -228,11 +228,11 @@ tasks:
         sh: |
           set -eu
           case "{{ .DIRCTL_OS }}-{{ .DIRCTL_ARCH }}" in
-            darwin-amd64) echo "a480fd358ca3a5bd8df3c478d60d0c699cd680d4e0d642eb50b07df8e4628170" ;;
-            darwin-arm64) echo "16bd374c2bbdfe236cd22a935a0b6eefa4b840eb0950635322264e11a32b5102" ;;
-            linux-amd64) echo "8cc2e0c75793d67d15bf0e10e53b5bc2fb255a475dda2f2f8eb8b7d38453de26" ;;
-            linux-arm64) echo "20860626b6a60e676b7922cd9a2d31fa597835680c3e818a293f4dad2e53c41a" ;;
-            windows-amd64) echo "584e8e4d0e6985b5b0cb344a8a2e25587bc3a0bbfe950fa7f70a6eb86df183f1" ;;
+            darwin-amd64) echo "bfc73843f147269b6b2b47bdfb012f89c41fa0d57a33b54991a89ffa00c7c557" ;;
+            darwin-arm64) echo "ac1911155915c286f765a7c512440691b5c6287a5d9b6c188ffd64db3c257f86" ;;
+            linux-amd64) echo "9659bf980ad1b27ea355737f945d5ff9097985af4ac2298756e366dfcf7d081c" ;;
+            linux-arm64) echo "c94227224ba43f5703a20fff892517de6e7fdd7d2172761f75ec74318d8cfa6c" ;;
+            windows-amd64) echo "72c023051f4e1272510720e7efb0e702c76b1c5b042346ca48eb7263d227874f" ;;
             *)
               echo "Unsupported dirctl target: {{ .DIRCTL_OS }}-{{ .DIRCTL_ARCH }}" >&2
               exit 1
