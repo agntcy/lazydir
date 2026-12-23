@@ -2,16 +2,16 @@ module github.com/agntcy/lazydir
 
 go 1.27.3
 
-replace github.com/ThalesIgnite/crypto11 => github.com/ThalesGroup/crypto11 v1.6.1
+replace github.com/ThalesIgnite/crypto11 => github.com/ThalesGroup/crypto11 v1.6.8
 
 require (
-	github.com/agntcy/dir/api v1.9.0
-	github.com/agntcy/dir/client v1.9.0
+	github.com/agntcy/dir/api v1.9.2
+	github.com/agntcy/dir/client v1.9.2
 	github.com/agntcy/oasf-sdk/pkg v1.1.0
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/jesseduffield/gocui v0.3.1-0.20240418080333-8cd33929c513
-	github.com/mattn/go-runewidth v0.0.23
-	go.yaml.in/yaml/v3 v3.0.5
+	github.com/mattn/go-runewidth v0.0.33
+	go.yaml.in/yaml/v3 v3.0.6
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.12
 )
