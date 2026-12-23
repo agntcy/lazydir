@@ -55,8 +55,8 @@ github.com/agntcy/dir/client v1.9.0 h1:ppmhkjPVgtwMxqpTgtI+usYvtg3a04qw0lHyaInN5
 github.com/agntcy/dir/client v1.9.0/go.mod h1:LOvZ9eodOTzUFYtGNwNNFufSYwrtKGPPujyNwfs+WWE=
 github.com/agntcy/dir/utils v1.9.0 h1:EGvmVOxPXC0yMXdz1MoIZRS86m0bWmSH2MGuHHpKH8c=
 github.com/agntcy/dir/utils v1.9.0/go.mod h1:dJ5wNBJ3pyR6s8ON9wwqfKSBI6TcrcYiQbmfZ/69V9A=
-github.com/agntcy/oasf-sdk/pkg v1.1.0 h1:Z2CfQ+XIjoHvlw2P0jcTRs59nbgVpjdnSVGGxmJTIEo=
-github.com/agntcy/oasf-sdk/pkg v1.1.0/go.mod h1:MAWceG+fNkVjgWbfrQOp64h6f5dbJbd1InP93fiMEiQ=
+github.com/agntcy/oasf-sdk/pkg v1.4.0 h1:NNh2f0x5wzKV9jY96vhVjDEcF5XZK2dria8ezH48mYY=
+github.com/agntcy/oasf-sdk/pkg v1.4.0/go.mod h1:CX0xTlnigFN2ahqUPnG4fdKS0SiDc7ndxJ9sB4BGMZY=
 github.com/alecthomas/assert/v2 v2.11.0 h1:2Q9r3ki8+JYXvGsDyBXwH3LcJ+WK5D0gc5E8vS6K3D0=
 github.com/alecthomas/assert/v2 v2.11.0/go.mod h1:Bze95FyfUr7x34QZrjL+XP+0qgp/zg8yS+TtBj1WA3k=
 github.com/alecthomas/chroma/v2 v2.27.0 h1:FodwmyOBgJULFYmDqibcp9pvfDLWdtPRh9v/r5BXYZs=

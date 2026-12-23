@@ -7,7 +7,7 @@ replace github.com/ThalesIgnite/crypto11 => github.com/ThalesGroup/crypto11 v1.6
 require (
 	github.com/agntcy/dir/api v1.9.0
 	github.com/agntcy/dir/client v1.9.0
-	github.com/agntcy/oasf-sdk/pkg v1.1.0
+	github.com/agntcy/oasf-sdk/pkg v1.4.0
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/jesseduffield/gocui v0.3.1-0.20240418080333-8cd33929c513
 	github.com/mattn/go-runewidth v0.0.23
