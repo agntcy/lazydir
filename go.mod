@@ -12,7 +12,7 @@ require (
 	github.com/jesseduffield/gocui v0.3.1-0.20240418080333-8cd33929c513
 	github.com/mattn/go-runewidth v0.0.23
 	go.yaml.in/yaml/v3 v3.0.5
-	google.golang.org/grpc v1.84.0
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
