@@ -8,7 +8,7 @@ require (
 	github.com/agntcy/oasf-sdk/pkg v1.4.0
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/jesseduffield/gocui v0.3.1-0.20240418080333-8cd33929c513
-	github.com/mattn/go-runewidth v0.0.33
+	github.com/mattn/go-runewidth v0.0.34
 	go.yaml.in/yaml/v3 v3.0.6
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
