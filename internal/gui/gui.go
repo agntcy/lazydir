@@ -336,13 +336,13 @@ func New(cfg Config) error {
 	// Kick off the initial connections in the background.
 	app.state.dirStatus = connTrying
 	if initialDir.OIDCIssuer != "" {
-		go app.connectWithOIDC(initialDir)
+		go app.connectWithOIDC(initialDir, app.state.dirGen)
 	} else {
 		dirCfg := cfg.Directory
 		if dirCfg.AuthMode == "" {
 			dirCfg.AuthMode = authModeInsecure
 		}
-		go app.connect(dirCfg)
+		go app.connect(dirCfg, app.state.dirGen)
 	}
 	app.state.oasfStatus = connTrying
 	go app.pingOASF(oasfClient)
@@ -372,19 +372,34 @@ func New(cfg Config) error {
 	return nil
 }
 
-// connect dials the directory server and loads records.
-func (app *Gui) connect(cfg dirclient.Config) {
+// applyConnectError records a failed connect started for selection gen. A
+// failure that lands after the user switched servers is dropped: it must not
+// mark the new server failed, open its error popup, or start a reconnect loop
+// for the old one. Must be called on the GUI goroutine.
+func (app *Gui) applyConnectError(g *gocui.Gui, gen uint64, cfg dirclient.Config, err error) bool {
+	if !app.dirGenCurrent(gen) {
+		return false
+	}
+	app.state.dirStatus = connFailed
+	app.state.dirError = err.Error()
+	app.state.dirLastCfg = &cfg
+	app.renderDirectory(g)
+	app.renderStatus(g)
+	app.openInfoPopup(g, viewDirectory)
+	app.startReconnectLoop()
+	return true
+}
+
+// connect dials the directory server and loads records. gen is the directory
+// selection generation the connect started for (captured on the GUI goroutine):
+// a result that lands after the user switched servers is dropped, so it cannot
+// mark the new server failed or install the old server's client.
+func (app *Gui) connect(cfg dirclient.Config, gen uint64) {
 	ctx := context.Background()
 	c, err := dirclient.Connect(ctx, cfg)
 	if err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
-			app.state.dirStatus = connFailed
-			app.state.dirError = err.Error()
-			app.state.dirLastCfg = &cfg
-			app.renderDirectory(g)
-			app.renderStatus(g)
-			app.openInfoPopup(g, viewDirectory)
-			app.startReconnectLoop()
+			app.applyConnectError(g, gen, cfg, err)
 			return nil
 		})
 		return
@@ -415,7 +430,7 @@ func (app *Gui) connect(cfg dirclient.Config) {
 
 	if connectNormally(action, pingErr) {
 		app.g.Update(func(g *gocui.Gui) error {
-			if app.state.serverAddr != cfg.ServerAddress {
+			if !app.dirGenCurrent(gen) {
 				c.Close() // the user switched servers during the ping
 				return nil
 			}
@@ -439,7 +454,7 @@ func (app *Gui) connect(cfg dirclient.Config) {
 	}
 
 	app.g.Update(func(g *gocui.Gui) error {
-		if app.state.serverAddr != cfg.ServerAddress {
+		if !app.dirGenCurrent(gen) {
 			c.Close() // the user switched servers meanwhile
 			return nil
 		}
@@ -649,7 +664,7 @@ func (app *Gui) dirHealthLoop(stop chan struct{}) {
 					app.state.dirError = "OIDC token expired"
 					app.renderDirectory(g)
 					app.stopReconnectLoop()
-					go app.connectWithOIDC(snap.activeDir)
+					go app.connectWithOIDC(snap.activeDir, app.state.dirGen)
 					return nil
 				})
 				return

@@ -217,8 +217,12 @@ func (app *Gui) serverMenuSelect(g *gocui.Gui, v *gocui.View) error {
 
 func (app *Gui) connectToDirectory(g *gocui.Gui, entry config.DirectoryEntry) {
 	app.state.dirGen++ // late results of record actions on the old server are dropped
+	gen := app.state.dirGen
 	app.dismissRecordTrust(g)
 	app.stopReconnectLoop()
+	// A device flow started for the old server must not stay on screen: its
+	// result is dropped (see applyOIDCResult).
+	app.closeAuthPopup(g)
 	if app.state.cancelLoad != nil {
 		app.state.cancelLoad()
 		app.state.cancelLoad = nil
@@ -285,7 +289,7 @@ func (app *Gui) connectToDirectory(g *gocui.Gui, entry config.DirectoryEntry) {
 	app.renderStatus(g)
 
 	if entry.OIDCIssuer != "" {
-		go app.connectWithOIDC(entry)
+		go app.connectWithOIDC(entry, gen)
 	} else {
 		authMode := entry.AuthMode
 		if authMode == "" {
@@ -300,28 +304,23 @@ func (app *Gui) connectToDirectory(g *gocui.Gui, entry config.DirectoryEntry) {
 			TLSCertFile:   entry.TLSCertFile,
 			TLSKeyFile:    entry.TLSKeyFile,
 		}
-		go app.connect(cfg)
+		go app.connect(cfg, gen)
 	}
 }
 
-func (app *Gui) connectWithOIDC(entry config.DirectoryEntry) {
+// connectWithOIDC runs the device flow for entry and connects once it has a
+// token. gen is the directory selection generation the flow started for: a
+// result that lands after the user switched servers is dropped, so a failed
+// flow cannot mark the new server failed or open its error popup.
+func (app *Gui) connectWithOIDC(entry config.DirectoryEntry, gen uint64) {
 	ctx := context.Background()
 
-	writer := &oidcDeviceWriter{gui: app.g, app: app}
+	writer := &oidcDeviceWriter{gui: app.g, app: app, gen: gen}
 
 	token, err := dirclient.EnsureOIDCToken(ctx, entry.OIDCIssuer, entry.OIDCClientID, writer)
-
-	app.g.Update(func(g *gocui.Gui) error {
-		app.closeAuthPopup(g)
-		return nil
-	})
-
 	if err != nil {
 		app.g.Update(func(g *gocui.Gui) error {
-			app.state.dirStatus = connFailed
-			app.state.dirError = err.Error()
-			app.renderDirectory(g)
-			app.openInfoPopup(g, viewDirectory)
+			app.applyOIDCResult(g, gen, dirclient.Config{}, err)
 			return nil
 		})
 		return
@@ -338,7 +337,30 @@ func (app *Gui) connectWithOIDC(entry config.DirectoryEntry) {
 		OIDCIssuer:    entry.OIDCIssuer,
 		OIDCClientID:  entry.OIDCClientID,
 	}
-	app.connect(cfg)
+	app.g.Update(func(g *gocui.Gui) error {
+		app.applyOIDCResult(g, gen, cfg, nil)
+		return nil
+	})
+}
+
+// applyOIDCResult closes the auth popup and applies the outcome of a device
+// flow started for selection gen: a failure marks the server failed and opens
+// its popup, and a success starts connect. A result for a selection that has
+// since changed is dropped. Must be called on the GUI goroutine.
+func (app *Gui) applyOIDCResult(g *gocui.Gui, gen uint64, cfg dirclient.Config, err error) bool {
+	if !app.dirGenCurrent(gen) {
+		return false
+	}
+	app.closeAuthPopup(g)
+	if err != nil {
+		app.state.dirStatus = connFailed
+		app.state.dirError = err.Error()
+		app.renderDirectory(g)
+		app.openInfoPopup(g, viewDirectory)
+		return true
+	}
+	go app.connect(cfg, gen)
+	return true
 }
 
 // oidcDeviceWriter intercepts device flow output, extracts the URL and code,
@@ -346,6 +368,7 @@ func (app *Gui) connectWithOIDC(entry config.DirectoryEntry) {
 type oidcDeviceWriter struct {
 	gui  *gocui.Gui
 	app  *Gui
+	gen  uint64
 	buf  string
 	done bool
 }
@@ -367,6 +390,9 @@ func (w *oidcDeviceWriter) Write(p []byte) (n int, err error) {
 	openBrowser(url)
 
 	w.gui.Update(func(g *gocui.Gui) error {
+		if !w.app.dirGenCurrent(w.gen) {
+			return nil // the user switched servers while the flow started
+		}
 		w.app.showAuthPopup(g, url, code)
 		return nil
 	})
