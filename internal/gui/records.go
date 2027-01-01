@@ -122,7 +122,9 @@ func (app *Gui) recordSelect(g *gocui.Gui, v *gocui.View) error {
 	if rec.Version != "" {
 		subtitle += " " + rec.Version
 	}
-	go app.pullRecord(app.state.browse, subtitle, rec.CID)
+	if dc, ok := app.newDirCall(); ok {
+		go app.pullRecord(dc, app.state.browse, subtitle, rec.CID)
+	}
 	return app.focusTo(g, viewPreview)
 }
 
@@ -701,6 +703,7 @@ func (app *Gui) clipboardPaste(g *gocui.Gui, v *gocui.View) error {
 // provides feedback in the meantime.
 func (app *Gui) startSync(g *gocui.Gui) {
 	sourceURL := app.state.clipboardSourceURL
+	dc, ok := app.newDirCall()
 
 	cids := make([]string, 0, len(app.state.clipboard))
 	for cid := range app.state.clipboard {
@@ -717,32 +720,33 @@ func (app *Gui) startSync(g *gocui.Gui) {
 	app.renderRecordsView(g)
 	app.renderStatus(g)
 
-	go app.runSync(ctx, sourceURL, cids)
-}
-
-// runSync calls CreateSync and polls until completion or failure.
-func (app *Gui) runSync(ctx context.Context, sourceURL string, cids []string) {
-	targetClient := app.state.client
-	if targetClient == nil {
+	if !ok {
 		app.syncFailed(ctx, "Not connected to target server")
 		return
 	}
+	go app.runSync(ctx, dc, sourceURL, app.sourceURL(), cids)
+}
 
-	syncID, err := targetClient.CreateSync(ctx, sourceURL, cids)
+// runSync calls CreateSync and polls until completion or failure. dc binds the
+// sync to the directory selection it started on: the client is captured on the
+// GUI goroutine (so the goroutine never reads app.state.client), and a result
+// that lands after a server switch is dropped.
+func (app *Gui) runSync(ctx context.Context, dc dirCall, sourceURL, targetURL string, cids []string) {
+	syncID, err := dc.client.CreateSync(ctx, sourceURL, cids)
 	if err != nil {
 		app.syncFailed(ctx, "Sync failed: "+err.Error())
 		return
 	}
 
 	app.g.Update(func(g *gocui.Gui) error {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || !app.dirCallCurrent(dc) {
 			return nil
 		}
 		app.state.syncID = syncID
 		return nil
 	})
 
-	app.pollSync(ctx, targetClient, syncID)
+	app.pollSync(ctx, dc, targetURL, syncID)
 }
 
 // waitForSync polls the sync operation every interval until it completes or
@@ -770,8 +774,8 @@ func waitForSync(ctx context.Context, client *dirclient.Client, syncID string, e
 }
 
 // pollSync polls the sync operation until it completes or fails.
-func (app *Gui) pollSync(ctx context.Context, client *dirclient.Client, syncID string) {
-	info, err := waitForSync(ctx, client, syncID, 500*time.Millisecond)
+func (app *Gui) pollSync(ctx context.Context, dc dirCall, targetURL, syncID string) {
+	info, err := waitForSync(ctx, dc.client, syncID, 500*time.Millisecond)
 	if ctx.Err() != nil {
 		return
 	}
@@ -782,7 +786,7 @@ func (app *Gui) pollSync(ctx context.Context, client *dirclient.Client, syncID s
 
 	if info.Status == dirclient.SyncCompleted {
 		app.g.Update(func(g *gocui.Gui) error {
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || !app.dirCallCurrent(dc) {
 				return nil
 			}
 			app.setRecordStatus(app.state.syncCIDs, dirclient.StatusReconciling, "")
@@ -790,7 +794,7 @@ func (app *Gui) pollSync(ctx context.Context, client *dirclient.Client, syncID s
 			app.renderStatus(g)
 			return nil
 		})
-		go app.pollReconcile(ctx, client)
+		go app.pollReconcile(ctx, dc.client)
 		return
 	}
 	msg := fmt.Sprintf("Sync failed\n\n"+
@@ -800,7 +804,7 @@ func (app *Gui) pollSync(ctx context.Context, client *dirclient.Client, syncID s
 		"  last:   %s\n\n"+
 		"Ensure you are authenticated (dirctl auth login).",
 		syncID, info.RemoteDirectoryURL,
-		app.state.serverAddr, info.LastUpdateTime)
+		targetURL, info.LastUpdateTime)
 	app.syncFailed(ctx, msg)
 }
 
