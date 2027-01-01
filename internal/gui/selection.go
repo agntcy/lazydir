@@ -126,11 +126,18 @@ func (app *Gui) newDirCall() (c dirCall, ok bool) {
 	return dirCall{client: app.state.client, gen: app.state.dirGen}, app.state.client != nil
 }
 
+// dirGenCurrent reports whether a directory selection generation is still the
+// current one: a result, popup or callback started for an older generation
+// must not touch the new server's state. Must be called on the GUI goroutine.
+func (app *Gui) dirGenCurrent(gen uint64) bool {
+	return gen == app.state.dirGen
+}
+
 // dirCallCurrent reports whether an action's results still belong on screen:
 // one that finishes after a server switch must not touch the new server's
 // rows, selection, or popups. Must be called on the GUI goroutine.
 func (app *Gui) dirCallCurrent(c dirCall) bool {
-	return c.gen == app.state.dirGen
+	return app.dirGenCurrent(c.gen)
 }
 
 // dirCallRetired reports whether an action's client was replaced for the same
