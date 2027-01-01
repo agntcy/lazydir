@@ -55,19 +55,27 @@ func init() {
 
 // ── Preview panel: data fetching ──────────────────────────────────────────────
 
-// pullRecord fetches a This-node record for the preview; mode is the browse
-// mode captured on the GUI goroutine when the pull started.
-func (app *Gui) pullRecord(mode browseMode, subtitle, cid string) {
-	client := app.state.client
-	if client == nil {
-		return
-	}
-	ctx := context.Background()
-	jsonStr, err := client.PullJSON(ctx, cid)
+// pullRecord fetches a This-node record for the preview. The client and the
+// selection generation are captured on the GUI goroutine (dc), so the goroutine
+// never reads app.state.client, and a result that lands after a server switch
+// is dropped. mode is the browse mode captured on the GUI goroutine when the
+// pull started.
+func (app *Gui) pullRecord(dc dirCall, mode browseMode, subtitle, cid string) {
+	jsonStr, err := dc.client.PullJSON(context.Background(), cid)
 	app.g.Update(func(g *gocui.Gui) error {
-		app.applyLocalPreview(mode, subtitle, jsonStr, err)
+		app.applyPreviewResult(dc, mode, subtitle, jsonStr, err)
 		return nil
 	})
+}
+
+// applyPreviewResult applies a preview pull started for the selection dc to the
+// panel. A result that lands after a server switch is dropped. Must be called
+// on the GUI goroutine.
+func (app *Gui) applyPreviewResult(dc dirCall, mode browseMode, subtitle, jsonStr string, err error) bool {
+	if !app.dirCallCurrent(dc) {
+		return false
+	}
+	return app.applyLocalPreview(mode, subtitle, jsonStr, err)
 }
 
 // applyLocalPreview lands a pull started in browse mode mode, reporting
@@ -113,7 +121,11 @@ func (app *Gui) autoPreviewRecord(g *gocui.Gui) {
 	if pv, err := g.View(viewPreview); err == nil {
 		_ = pv.SetOrigin(0, 0)
 	}
-	go app.pullRecord(app.state.browse, subtitle, rec.CID)
+	dc, ok := app.newDirCall()
+	if !ok {
+		return
+	}
+	go app.pullRecord(dc, app.state.browse, subtitle, rec.CID)
 }
 
 // previewForModeSwitch previews the cursor row of the mode just switched to,
